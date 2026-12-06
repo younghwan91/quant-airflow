@@ -81,7 +81,7 @@ The DB command above starts a volume that already contains data. When provisioni
 - **Delisted stock restoration**: Restores KRX delisting masters, Naver historical daily bars, and DART shares outstanding across three layers to prevent survivorship bias.
 - **Earnings & shares outstanding (point-in-time)**: Accumulates DART restatement histories keyed by `knowledge_date` so historical queries never leak future data.
 - **Short selling, credit, consensus & index notices**: Collects daily and weekly market metrics from Kiwoom, Naver, wiseindex, and KRX.
-- **News & disclosure LLM judgments**: Evaluates Toss Securities news and DART disclosures via the Batch API and writes results to `news_judgments`.
+- **News & disclosure LLM judgments**: Evaluates Toss Securities news and DART disclosures via the Batch API and writes results to `news_judgments`. Since 2026-10-30 Toss has blocked non-browser requests, so only DART disclosures arrive for now.
 
 See the [full DAG schedule and table list](docs/guide.en.md#what-it-collects) in the guide.
 
@@ -102,6 +102,9 @@ See [Why It's Built This Way](docs/guide.en.md#why-its-built-this-way) for desig
 | [`docs/schema.md`](docs/schema.md) | Tables, PKs, units, compression design, migrations |
 | [`docs/operations.md`](docs/operations.md) | 24/7 single host, deployment paths, alerting, backups |
 | [`docs/sharadar.md`](docs/sharadar.md) | US (Sharadar) pipeline design (paused) |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Data flow, DAG timetable (KST), module call graph, external API/DB/path/env spec (Korean) |
+| [`AUDIT_MASTER.md`](AUDIT_MASTER.md) | 2026-12-06 static audit: issues by severity, fixes, roadmap (Korean) |
+| [`docs/code_reviews/`](docs/code_reviews/README.md) | Per-file deep code reviews and data-flow specs (Korean) |
 
 ## Contributing & Issues
 

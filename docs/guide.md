@@ -7,6 +7,9 @@
 - [왜 이렇게 만들었나](#왜-이렇게-만들었나)
 - [구조](#구조)
 - [설정·운영](#설정운영)
+- [저장소 구조](#저장소-구조)
+- [처음부터 구축하기](#처음부터-구축하기)
+- [핵심 설정값](#핵심-설정값)
 <!-- /toc -->
 
 ## 무엇을 수집하나
@@ -134,3 +137,73 @@ TimescaleDB 는 LAN 에 열려 있어 다른 PC 도 읽기 전용으로 질의�
 ![DB 커버리지](images/db-coverage.png)
 
 *2026-08-28 기준 커버리지 그림. 질의문은 [`docs/coverage.sql`](coverage.sql).*
+
+## 저장소 구조
+
+```text
+quant-airflow/
+├── dags/                        # Airflow DAG 23개 + 공용 헬퍼 _common.py (run_collector·timescale_dsn·*_env)
+├── collectors/                  # 수집기 — `python -m collectors.<이름>` 으로 실행, 조립·적재만 담당
+│   ├── storage.py               #   upsert 전체와 sqlite 스키마, Postgres/sqlite 이중 백엔드
+│   ├── config.py                #   키 로딩·키움 클라이언트 생성·DSN 마스킹·DART 키 목록
+│   ├── kiwoom_cli.py            #   키움 전종목 스윕 공통 CLI
+│   ├── proc.py · alert.py       #   자식 프로세스 스트리밍·마스킹 / Discord 알림
+│   └── data_checks.py           #   daily_finalize 품질 검사(세션·항등식·카나리아)
+├── sql/
+│   ├── init_timescale.sql       # 새 DB 를 세우는 전체 DDL(hypertable·압축 정책)
+│   └── migrations/              # 기존 DB 변경분, 번호 순서대로 손으로 적용
+├── scripts/                     # 헬스체크·백업·알림·크론 래퍼, README 데모·그림
+├── deploy/crontab.simnode       # 호스트 크론 정본(헬스체크 2회·백업 2종)
+├── docker/                      # Airflow 이미지(Dockerfile·requirements.txt·entrypoint-wrapper.sh)
+├── docker-compose.replica.yml   # TimescaleDB PRIMARY(:5433, 이름만 replica)
+├── docker-compose.airflow.yml   # Airflow 스케줄러·웹서버·init·메타DB
+├── docker-compose.timescale.yml # 새 호스트에 DB 를 처음 세울 때의 참고본(initdb)
+├── tests/                       # pytest(sqlite·mock 경로)
+└── docs/                        # 가이드·스키마·운영·Sharadar 문서
+```
+
+## 처음부터 구축하기
+
+[README 의 Quick start](../README.md#quick-start) 의 `.env` 와 compose 두 개 다음에 필요한 것입니다.
+
+1. **빈 DB 를 세울 때**: `docker-compose.replica.yml` 은 external 볼륨을 쓰고 initdb 를 하지 않습니다. `docker-compose.timescale.yml`(initdb 와 `sql/init_timescale.sql` 마운트가 있습니다)을 쓰거나 백업에서 복원합니다. `SELECT pg_is_in_recovery();` 가 `f` 이면 PRIMARY 입니다.
+2. **마이그레이션**: 이미 있는 DB 에는 `sql/migrations/NNN_*.sql` 을 번호 순서대로 적용합니다. 적용 기록 테이블이 없으니 각 파일 하단의 검증 쿼리로 확인합니다.
+
+   ```bash
+   set -a; . ./.env; set +a
+   docker exec -i quant-airflow-timescaledb-replica-1 \
+     psql -U "$TIMESCALE_USER" -d "$TIMESCALE_DB" -v ON_ERROR_STOP=1 < sql/migrations/NNN_이름.sql
+   ```
+
+3. **Airflow**: `docker compose -f docker-compose.airflow.yml up -d --build`. `airflow-init` 이 메타DB 를 올리고, `.env` 의 키를 Fernet 암호화 Variables 로 등록하고, `dags/*.py` 를 전부 unpause 합니다. 웹 UI 는 `:8080` 입니다. `.env`·`docker/requirements.txt`·`Dockerfile` 을 바꾸면 이 명령을 다시 실행해야 반영되고, `dags/`·`collectors/`·`scripts/` 는 bind-mount 라 바로 반영됩니다(DAG 재파싱은 최대 30분).
+4. **호스트 크론**: `deploy/crontab.simnode` 가 정본입니다(헬스체크 11:35·18:10, 백업 16:15·19:00). 파일 안 절대경로를 환경에 맞게 바꿔 설치합니다. 백업 줄은 `rclone` 의 `gdrive:` 원격이 필요합니다.
+5. **상태 확인**:
+
+   ```bash
+   docker exec quant-airflow-airflow-scheduler-1 airflow dags list-import-errors
+   docker exec quant-airflow-airflow-scheduler-1 airflow dags trigger <dag_id>
+   tail -40 ~/logs/quant-airflow/daily_health_check.log
+   tail ~/logs/quant-airflow/alerts.log   # ALERT_WEBHOOK_URL 이 비어 있으면 알림은 여기에만 쌓입니다
+   ```
+
+6. **개발**: `ruff check collectors/ dags/ tests/ scripts/`(0.14.0, CI 와 같은 버전)와 `python -m pytest -q`. 테스트는 sqlite·mock 경로라 Postgres 전용 동작(`ON CONFLICT`, 플레이스홀더, date 타입)은 잡지 못합니다.
+
+키움을 쓰는 수집기를 손으로 돌릴 때는 키움 DAG(06:30, 10:00~10:10, 16:00, 19:00, 일 11:00)와 시각을 겹치지 않습니다. 같은 앱키로 로그인하면 먼저 받은 토큰이 무효가 됩니다.
+
+## 핵심 설정값
+
+DAG 는 수집기를 `python -m collectors.<이름> … --db <DSN>` 으로 부릅니다. 결과에 가장 큰 영향을 주는 인자입니다.
+
+| 인자 | 수집기 | 뜻 | 지금 DAG 값 |
+|---|---|---|---|
+| `--prod` | 키움 수집기 전부 | 실서버. 없으면 모의서버라 실제 시세가 아닙니다 | 항상 |
+| `--rate` | 키움 수집기 | TR 당 초당 요청 수 | 0.9 |
+| `--daily-days` · `--sd-days` | `combined` | 최근 N일만 다시 씁니다. **압축 경계 30일 안**으로 둡니다 — 넘기면 upsert 마다 압축 해제→재압축 | 16:00 15 · 06:30 3 |
+| `--days` | `sector_index`·`short_credit`·`daily_bars` | 최근 N일(`sector_index` 는 0 = 전체) | 10 · 10 · 5 |
+| `--resume-depth` | `short_credit` | 이미 N일 깊이가 있는 종목은 건너뜁니다 | 330 |
+| `--knowledge-date` | `dart_earnings` | `today` = 오늘 알게 된 것으로, `avail` = 공시 가능일로 기록. **과거 백필은 `avail`** — `today` 면 과거 시점 백테스트에서 보이지 않습니다 | 백필 `avail` |
+| `--corrections-days` | `dart_earnings` | 최근 N일 정정공시는 이미 있어도 다시 받습니다(백필에는 쓰지 않습니다) | 45 |
+| `--max-calls` | `dart_filing_dates` | 한 실행의 DART 호출 상한(키당 하루 20,000 을 나눠 씁니다) | 400 |
+| `--covered-days` | `naver_consensus` | 최근 N일 안에 컨센서스가 있던 종목만 | 화~금 90 |
+
+`.env` 값은 [위 설정·운영](#설정운영)에, 전체 환경변수·외부 API·경로 명세는 [`ARCHITECTURE.md`](../ARCHITECTURE.md) 5절에 있습니다. `.env` 키 이름은 같은 호스트의 다른 저장소 크론이 그대로 읽으므로 바꾸지 않고, 값에 공백·따옴표를 넣지 않습니다.
