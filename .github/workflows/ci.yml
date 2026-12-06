@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+# 워크플로는 코드를 읽기만 한다 — 토큰 권한을 최소로.
+permissions:
+  contents: read
+
+# 같은 PR 에 새 푸시가 오면 이전 런을 취소한다(main 푸시는 끝까지 돈다).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -19,6 +28,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: docker/requirements.txt
 
       - name: Install
         run: |
@@ -27,10 +38,20 @@ jobs:
           pip install -r docker/requirements.txt
           # ruff 는 핀한다 — 기본 룰셋이 릴리스마다 넓어져서, 코드를 안 건드려도
           # CI 가 갑자기 빨개진다. pyproject 의 select 명시와 한 쌍이다.
-          pip install pytest 'ruff==0.14.0'
+          # mypy 도 같은 이유로 핀한다(릴리스마다 추론·검사가 달라진다).
+          pip install pytest pytest-cov 'ruff==0.14.0' 'mypy==1.18.2'
 
       - name: Lint
         run: ruff check collectors/ dags/ tests/ scripts/
+
+      - name: 타입 검사 (비차단)
+        # 타입 힌트는 붙었지만 mypy 를 돌려 본 적이 없고, Airflow 는 CI 에 설치하지
+        # 않아(dags/ 의 airflow import 는 ignore_missing_imports 로 Any 가 된다)
+        # 오류가 남아 있는 게 정상이다. 그래서 실패해도 CI 를 막지 않는다 — 결과는
+        # 로그에서 본다. 오류를 0 으로 만든 뒤 continue-on-error 를 지워 차단으로
+        # 올리는 것이 로드맵 항목이다. 대상·옵션은 pyproject 의 [tool.mypy].
+        continue-on-error: true
+        run: mypy
 
       - name: DAG 파싱
         # DAG 파일이 문법·import 오류 없이 로드되는지. Airflow 를 설치하지 않으므로
@@ -98,4 +119,5 @@ jobs:
           PY
 
       - name: Test
-        run: pytest -q
+        # 커버리지는 보고만 한다(문턱 없음) — 어디가 비었는지 로그에서 보려는 것.
+        run: pytest -q --cov=collectors --cov-report=term-missing:skip-covered
