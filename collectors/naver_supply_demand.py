@@ -1,5 +1,11 @@
 """상장폐지 종목의 수급을 네이버에서 **부분** 백필 — 생존편향 마지막 층.
 
+**휴면(2026-12-07, #62)** — ``frgn.naver`` 엔드포인트가 사라졌다. 같은 날 확인:
+``https://finance.naver.com/item/frgn.naver?code=005930&page=1`` 이 302 로
+``stock.naver.com/domestic/stock/005930/investmentinfo`` 로 넘긴다(2026-10-24 이후 주간 런은
+전 대상 0건). 그래서 ``weekly_delisted_stocks`` 의 ``backfill_delisted_flow`` 태스크를 뺐다.
+되살릴 원천이 생길 때를 위해 모듈과 테스트는 남겨 둔다 — 아래는 옛 설계 메모다.
+
 키움 ``ka10059`` 는 폐지 코드에 ``return_code=0``(성공) + **0행**을 준다(2026-08-15
 실측, ``ka10081`` 일봉과 같은 조용한 빈 응답). 네이버 ``frgn.naver`` 는 폐지분도
 주지만 — 2009년 폐지 종목까지 확인 — 항목이 일부뿐이다.

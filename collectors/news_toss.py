@@ -1,5 +1,9 @@
 """Collect Toss Invest news into TimescaleDB via krx-news-client.
 
+**휴면(2026-12-07, #62)** — 토스가 2026-10-30 부터 비브라우저 요청을 400
+invalid-client-state 로 막고(우회하지 않는다), ``daily_news``·``premarket_news_judgment`` 의
+``collect_toss_news`` 태스크를 뺐다. 되살릴 때를 위해 모듈과 테스트는 남겨 둔다.
+
 krx-news-client(pip, https://github.com/younghwan91/krx-news-client)는 서버가
 아니라 kiwoom-client와 같은 클라이언트 라이브러리다 — 호출할 때마다 토스 API에
 직접 요청해 정규화된 ``NewsArticle``을 돌려준다. 이 콜렉터는 그 결과를

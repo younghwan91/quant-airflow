@@ -8,7 +8,7 @@
   (자연키 upsert 라 반복 안전). 판정은 `news_judgments` 의 upsert 키 덕에 `daily_news` 와 중복되지 않는다(docstring).
 - 스케줄: `"45 8 * * 1-5"` — 평일 08:45 KST.
 - 켜짐. 쓰는 테이블: `news_articles`·`news_article_tickers`, `disclosures`, `news_judgments`·`news_judge_batches`.
-- **상태(#53 해결)**: 토스 차단(2026-10-30~)으로 `collect_toss_news` 는 매일 최종 실패하지만 `judge_news` 가 `all_done` 이라 DART 공시·남은 기사 판정은 돈다(런은 빨갛게 남는다).
+- **상태(#62, 2026-12-07)**: `collect_toss_news` 태스크를 뺐다 — DART 공시 → 판정만 남는다. 그 전(#53): 토스 차단(2026-10-30~)으로 `collect_toss_news` 는 매일 최종 실패했지만 `judge_news` 가 `all_done` 이라 DART 공시·남은 기사 판정은 돈다(런은 빨갛게 남는다).
 
 ## 2. 구조
 
@@ -68,7 +68,7 @@ python -m collectors.news_judge --db <timescale_dsn()>                  # claude
 | C-01 | Critical | `knowledge_date` 가 UTC 날짜로 하루 이르다. N-01 을 고치면 이 결함이 다시 매일 행을 만든다 — **C-01 을 먼저(또는 함께) 고쳐야 한다**(`--today` 를 KST 로 넘기거나 수집기에서 `ZoneInfo("Asia/Seoul")`) | `collectors.news_judge`, 이 DAG 의 `judge_news` 명령 |
 | M-04 | Medium | DART 0건 성공 | `news_dart` |
 | M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | 세 태스크 |
-| 신규 N-04 | Medium | 토스 차단으로 평일마다 최종 실패 1건(이 DAG) — 경보 상시화의 일부 | `collect_toss_news` |
+| 신규 N-04 | Medium | **해결(#62, 2026-12-07)**: 토스 태스크 제거 — 원래: 토스 차단으로 평일마다 최종 실패 1건(이 DAG) — 경보 상시화의 일부 | `collect_toss_news` |
 | 신규 N-03 | Medium | 시간 상한 없음 — 장전 목적인데 09:00 을 넘겨도 계속 돈다. 판정 태스크에 `execution_timeout`(예: 09:00 까지 남은 시간)을 두면 늦은 판정이 "성공" 으로 섞이지 않는다 | `judge_news` |
 
 N-01·C-01 상호작용: 지금은 N-01 덕에(!) C-01 의 어긋난 행이 이 DAG 에서 새로 생기지 않는다. 10-30 이전에 찍힌 행은 C-01 의 읽기 전용 점검 쿼리

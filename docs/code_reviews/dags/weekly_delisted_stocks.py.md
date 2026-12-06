@@ -4,7 +4,7 @@
 
 ## 1. 개요
 
-- 역할: 생존편향 보정. KRX 상장폐지 마스터를 갱신하고, 폐지 종목의 과거 일봉(네이버)·상장주식수(DART)·수급 일부(네이버)를 백필한다.
+- 역할: 생존편향 보정. KRX 상장폐지 마스터를 갱신하고, 폐지 종목의 과거 일봉(네이버)·상장주식수(DART)를 백필한다. 수급 일부(네이버 `frgn.naver`) 태스크 `backfill_delisted_flow` 는 2026-12-07 뺐다(#62 — 엔드포인트가 stock.naver.com 으로 302). 아래 표·흐름의 그 태스크 항목은 제거 전 기록이다.
 - 스케줄: `"5 10 * * 6"` — 토요일 10:05 KST. `weekly_price_adjust`(10:40)가 `backfill_delisted_bars` 성공을 센서로 기다린다.
 - 켜짐. 쓰는 테이블: `delisted_stocks`, `daily_bars`(`source='naver'`), `shares_outstanding_history`(`source='dart'`),
   `supply_demand`(`source='naver'`, 기관·외국인만), `backfill_markers`.
@@ -88,12 +88,12 @@ python -m collectors.naver_supply_demand --db <timescale_dsn()>
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| H-04 | High | `frgn.naver` 폐기 의심 + 빈 응답을 "자료 없음" 마커로 영구화, exit 0 | `backfill_delisted_flow` → `collectors.naver_supply_demand` |
+| H-04 | High | **해결(#62, 2026-12-07)**: 2026-12-07 `frgn.naver` 가 302 로 사라진 것을 확인하고 `backfill_delisted_flow` 태스크를 뺐다(마커 정리는 별도 DB 작업) — 원래: `frgn.naver` 폐기 의심 + 빈 응답을 "자료 없음" 마커로 영구화, exit 0 | `backfill_delisted_flow` → `collectors.naver_supply_demand` |
 | M-04 | Medium | `krx_delisted` 0건 성공 | `collect_delisted` → `collectors.krx_delisted` |
 | M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: 네 태스크 argv 에 DSN | `"--db", timescale_dsn()` |
 | 신규 N-03 | Medium | 시간 상한 없음 — 175분 실측이 있는 DAG 다. `backfill_delisted_bars` 가 걸리면 센서는 90분 뒤 포기하지만 이 DAG 런은 `max_active_runs=1` 로 다음 주를 막는다 | 네 `@task` |
-| 관찰 | — | `backfill_delisted_flow` 는 데이터 의존 없이 체인 끝에 묶여 `dart_shares` 실패에 같이 빠진다. `backfill_delisted_bars >> [shares, flow]` 로 나누면 한쪽 실패가 다른 쪽을 막지 않는다 | `collect_delisted() >> ... >> backfill_delisted_flow()` |
-| 관찰 | — | H-04 로 엔드포인트가 죽었다면 마지막 태스크는 매주 헛돌며 마커만 쌓는다 — 태스크 제거는 §1 승인 대상(수집 대상 축소) | `backfill_delisted_flow` |
+| 관찰 | — | **해소(#62)**: 태스크 제거 — 원래: `backfill_delisted_flow` 는 데이터 의존 없이 체인 끝에 묶여 `dart_shares` 실패에 같이 빠진다. `backfill_delisted_bars >> [shares, flow]` 로 나누면 한쪽 실패가 다른 쪽을 막지 않는다 | `collect_delisted() >> ... >> backfill_delisted_flow()` |
+| 관찰 | — | **해결(#62)**: 승인 받아 태스크를 뺐다 — 원래: H-04 로 엔드포인트가 죽었다면 마지막 태스크는 매주 헛돌며 마커만 쌓는다 — 태스크 제거는 §1 승인 대상(수집 대상 축소) | `backfill_delisted_flow` |
 
 ## 7. 테스트 커버리지
 
