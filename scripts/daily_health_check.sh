@@ -163,17 +163,26 @@ SELECT coalesce((SELECT d::text FROM prev), ''),
     return 0
 }
 
+# 창은 "최근 24시간 안에 **끝난**(실패한) 태스크" 다. 예전엔 "오늘 00:00 KST 이후 시작" 이라 18:10 이 그날
+# 마지막 실행이므로 그 뒤 시작한 태스크(18:25 weekly_wics·18:30 daily_index_notices·19:00 daily_bars_raw·
+# 20:10 daily_dart_filing_dates)의 실패는 어느 실행에도 안 들었다(감사 N-02).
+# "직전 실행 이후" 대신 24시간인 이유: 직전 실행 시각을 상태 파일로 들고 있어야 하고(수동 실행이 창을 먹고, 파일이
+# 사라지거나 한 실행을 건너뛰면 그 사이 실패가 조용히 빠진다 — 이 점검이 막으려는 바로 그 유형), 실행 시각(11:35·18:10)을
+# 하드코딩하면 크론과 짝이 어긋난다. 24시간이면 실패 하나가 정확히 연속 두 실행에 찍힌다 — 머리 주석의 "같은 경보가 두 번
+# 올 수 있는 건 허용한다" 와 같은 정도고, 예전에도 오전 실패는 11:35·18:10 두 번 찍혔다.
+# start_date 가 아니라 end_date 로 보는 이유: 점검 직전에 시작해 직후에 실패한 태스크가 두 창 사이로 빠지지 않게.
 report_failures() {
     local failed
-    failed=$(meta_q "
+    if ! failed=$(meta_q "
 SELECT string_agg(DISTINCT dag_id || '.' || task_id, ',')
   FROM task_instance
  WHERE state = 'failed'
-   AND start_date >= (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul')) AT TIME ZONE 'Asia/Seoul';" | tr -d '[:space:]')
-    if [ -z "$failed" ]; then
-        log "오늘 실패한 태스크: 없음"
+   AND coalesce(end_date, start_date) >= now() - interval '24 hours';" | tr -d '[:space:]'); then
+        warn "최근 24시간 실패한 태스크: Airflow 메타 DB 조회 실패"
+    elif [ -z "$failed" ]; then
+        log "최근 24시간 실패한 태스크: 없음"
     else
-        warn "오늘 실패한 태스크: $failed"
+        warn "최근 24시간 실패한 태스크: $failed"
     fi
 }
 
@@ -188,6 +197,29 @@ SELECT string_agg(dag_id, ',' ORDER BY dag_id)
     else
         warn "paused 라 안 도는 DAG: $paused  (안 돌릴 거면 schedule=None 으로 코드에 적을 것)"
     fi
+}
+
+# 파싱이 안 되는 DAG 파일(감사 N-08). dags/_common.py 가 파싱 때 collectors.config·proc·alert 를 import 하므로
+# 그중 하나가 깨지면 전 DAG 가 사라진다 — 런이 없으니 report_failures 에도, paused 가 아니니 report_paused 에도
+# 안 보인다. Airflow 2.10 메타 DB 의 import_error(filename·stacktrace·timestamp)는 파싱이 성공하면 행이 지워진다.
+report_import_errors() {
+    local errs
+    if ! errs=$(meta_q "
+SELECT count(*) || '|' || coalesce(string_agg(regexp_replace(filename, '^.*/', ''), ',' ORDER BY filename), '')
+  FROM import_error;" | tr -d '[:space:]'); then
+        warn "DAG import error: Airflow 메타 DB 조회 실패"
+        return 0
+    fi
+    local n files
+    IFS='|' read -r n files <<< "$errs"
+    if [ -z "${n:-}" ]; then
+        warn "DAG import error: 메타 DB 가 빈 답을 줬다 (import_error 조회 불가)"
+    elif [ "$n" -eq 0 ] 2>/dev/null; then
+        log "DAG import error: 없음"
+    else
+        warn "DAG import error ${n}건: $files — 파싱 안 되는 DAG 는 안 돈다 (airflow dags list-import-errors 로 스택 확인)"
+    fi
+    return 0
 }
 
 report_replication() {
@@ -490,6 +522,35 @@ SELECT coalesce((SELECT max(date)::text FROM daily_bars WHERE date $cmp '$today'
     return 0
 }
 
+# daily_bars_raw(무수정 일봉, daily_bars_raw DAG 평일 19:00 — 최근 5일 덮어쓰기). 18:10 보다 늦게 돌아 예전
+# report_failures 창에도 안 들었고 신선도 점검도 없어 완전히 맹점이었다(감사 N-02). 11:35·18:10 둘 다 오늘 19:00
+# 런 전이므로 기대일 = 오늘 미만 마지막 거래일(daily_bars 달력, report_toss_news_freshness 와 같은 규약 — 휴장일엔
+# 기대일도 안 움직인다). 그 날 행 수가 같은 날 daily_bars(같은 --market all 유니버스) 행 수의 절반 미만이면 반쪽 수집.
+report_bars_raw_freshness() {
+    local row expected raw_last raw_n bars_n
+    row=$(ts_psql -qtA -c "SET statement_timeout='30s'" -c "
+WITH e AS (SELECT max(date) AS d FROM daily_bars WHERE date < '$today' AND date >= '$today'::date - 30)
+SELECT coalesce((SELECT d::text FROM e), ''),
+       coalesce((SELECT max(date)::text FROM daily_bars_raw WHERE date >= '$today'::date - 30), '없음'),
+       (SELECT count(*) FROM daily_bars_raw WHERE date = (SELECT d FROM e)),
+       (SELECT count(*) FROM daily_bars WHERE date = (SELECT d FROM e))
+" 2>/dev/null)
+    IFS='|' read -r expected raw_last raw_n bars_n <<< "$row"
+    if [ -z "${expected:-}" ] || [ -z "${raw_last:-}" ] || [ -z "${raw_n:-}" ] || [ -z "${bars_n:-}" ]; then
+        warn "daily_bars_raw: 신선도 점검 실패 (DB 연결 안 됨? daily_bars_raw/daily_bars 조회 불가)"
+        return 0
+    fi
+    # 날짜는 YYYY-MM-DD 라 문자열 비교가 날짜 비교다. '없음' 은 숫자보다 커서 따로 본다.
+    if [ "$raw_last" = "없음" ] || [[ "$raw_last" < "$expected" ]]; then
+        warn "daily_bars_raw: 최신 $raw_last 가 기대 거래일 $expected 보다 묵었다 — daily_bars_raw DAG(평일 19:00) 로그 확인"
+    elif [ $((raw_n * 2)) -lt "$bars_n" ] 2>/dev/null; then
+        warn "daily_bars_raw: $expected ${raw_n}행 — 같은 날 daily_bars ${bars_n}행의 절반 미만, 반쪽 수집"
+    else
+        log "daily_bars_raw 신선도: 최신 $raw_last, $expected ${raw_n}행 (daily_bars ${bars_n}행)"
+    fi
+    return 0
+}
+
 report_coverage
 # report_coverage 와 달리 주말·오전에도 돈다 — 전 거래일을 보는 점검이라
 # "오늘 장이 섰나" 와 무관하고, 토 10:00 의 daily_short_credit 실행분(금요일치)도
@@ -497,6 +558,7 @@ report_coverage
 report_short_selling
 report_failures
 report_paused
+report_import_errors
 report_replication
 report_theme_freshness
 report_toss_news_freshness
@@ -504,6 +566,7 @@ report_backup_freshness
 report_paper_ledger
 report_earnings_disclosures
 report_consensus_freshness
+report_bars_raw_freshness
 if [ ${#WARNINGS[@]} -gt 0 ]; then
     printf '%s\n' "${WARNINGS[@]}" | scripts/alert.sh warn "헬스체크 경보 ${#WARNINGS[@]}건 ($today)"
 fi

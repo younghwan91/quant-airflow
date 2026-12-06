@@ -28,12 +28,14 @@
 | `report_short_selling` | kr_quant: `daily_bars`(전 거래일), `short_selling` | 로그/`⚠️` |
 | `report_failures` | 메타DB: `task_instance` | 로그/`⚠️` |
 | `report_paused` | 메타DB: `dag` | 로그/`⚠️` |
+| `report_import_errors` | 메타DB: `import_error` | 로그/`⚠️` |
 | `report_replication` | kr_quant: `pg_replication_slots` | 로그/`⚠️` |
 | `report_theme_freshness` | kr_quant: `theme_members`(scalp-it 소유), `daily_bars` | 로그/`⚠️` |
 | `report_toss_news_freshness` | kr_quant: `daily_bars`, `news_articles`(`source='toss'`), `news_company_feed_fetches`(`status='done'`) | 로그/`⚠️` |
 | `report_backup_freshness` | 파일 `backup_last_ok`(첫 줄 + mtime) | 로그/`⚠️` |
 | `report_paper_ledger` | 파일: swing-it 워크트리 `research/paper/*_ledger.jsonl`, `swing-it-paper.log`; kr_quant: `sector_index`(code `001`), `ticks` | 로그/`⚠️` |
 | `report_earnings_disclosures` | 메타DB: `dag_run`(`daily_dart_filing_dates`, success); kr_quant: `earnings_disclosures.rcept_dt` | 로그/`⚠️` |
+| `report_bars_raw_freshness` | kr_quant: `daily_bars`(전 거래일·행 수), `daily_bars_raw` | 로그/`⚠️` |
 | 끝 | `WARNINGS` | `alert.sh` → `alerts.log`(+웹훅) |
 
 외부: `docker exec quant-airflow-airflow-meta-db-1 psql`(메타DB), `docker exec <BACKUP_DB_CONTAINER> psql`(PRIMARY). 비밀번호는 쓰지 않는다(컨테이너 안 로컬 접속). 웹훅은 alert.sh 경유.
@@ -62,13 +64,13 @@
 - 전 거래일 행 수 `n` 과 그 앞 20일 창의 일별 행 수 중앙값 `med`. `asof` 가 비면 `⚠️ 점검 실패`, `n=0` 이면 `⚠️ 안 돌았거나 소스 막힘`, `2n < med` 면 `⚠️ 반쪽 수집 의심`, 아니면 로그. 주말·오전에도 돈다(토 10:00 수집분을 그날 확인). statement_timeout 없음(N-09).
 
 ### `report_failures`
-- `task_instance` 에서 `state='failed'` 이고 `start_date >= 오늘 00:00 KST` 인 `dag.task` 목록. 비면 "없음", 있으면 `⚠️`.
-- 한계: 18:10 실행이 그날 마지막이라 18:10 이후 **시작**한 태스크의 실패는 다음 날 11:35 창(오늘 00:00 이후)에도 안 든다 — 18:25 `weekly_wics`, 18:30 `daily_index_notices`, 19:00 `daily_bars_raw`, 20:10 `daily_dart_filing_dates`(마지막 것은 아래 96시간 점검이 일부 덮는다)(N-02). `upstream_failed` 는 세지 않는다(상류가 이미 잡힌다는 전제). 계속 `running` 인 태스크(타임아웃 없는 걸린 수집기)는 보지 않는다.
+- `task_instance` 에서 `state='failed'` 이고 `coalesce(end_date, start_date)` 가 최근 24시간 안인 `dag.task` 목록. 비면 "없음", 있으면 `⚠️`, 메타DB 조회 실패도 `⚠️`. 실패 하나가 연속 두 실행에 찍힌다(상태 파일 없는 "직전 실행 이후" 보다 빠뜨림이 없는 쪽을 택했다 — N-02 해결, #59).
+- 한계: `upstream_failed` 는 세지 않는다(상류가 이미 잡힌다는 전제). 계속 `running` 인 태스크(타임아웃 없는 걸린 수집기)는 보지 않는다.
 - 토스 차단(10-30~) 이후 평일엔 이 줄이 매번 `⚠️` 다(N-04).
 
 ### `report_paused`
 - `is_paused AND is_active` 인 DAG 목록 — `airflow-init` 이 기동 때 전부 unpause 하므로 보통 비어야 한다. `schedule=None` DAG 는 paused 가 아니라 잡히지 않는다(의도).
-- 한계: import error 로 파싱이 안 되는 DAG 는 여기에도 `report_failures` 에도 안 잡힌다. `dags/_common.py` 가 파싱 시점에 `collectors.config`·`proc`·`alert` 를 import 하므로 그 셋 중 하나가 깨지면 23개 DAG 가 한꺼번에 사라진다(N-08). 메타DB `import_error` 테이블을 보는 점검이 없다.
+- 한계: import error 로 파싱이 안 되는 DAG 는 여기에도 `report_failures` 에도 안 잡힌다. `dags/_common.py` 가 파싱 시점에 `collectors.config`·`proc`·`alert` 를 import 하므로 그 셋 중 하나가 깨지면 23개 DAG 가 한꺼번에 사라진다(N-08) — `report_import_errors` 가 `import_error` 행 수·파일명을 `⚠️` 로 잡는다(#59).
 
 ### `report_replication`
 - `pg_replication_slots` 를 조회. 조회 실패(종료코드)와 0행을 구분한다. 0행 = 단일 호스트 정상. 남은 슬롯이 `active=f` 면 WAL 을 붙잡는다는 `⚠️`, `wal_status` 가 lost·extended 면 `⚠️`. statement_timeout 없음(N-09).
@@ -107,15 +109,15 @@
 - `.env` 는 키 단위로만 읽는다 — 시크릿을 자식에 퍼뜨리지 않는다. 다만 파서가 alert.sh 와 다르다(N-10).
 - 임시 조회 statement_timeout 규약(10-14 사고 메모): 토스·장부·earnings 점검만 `SET statement_timeout='30s'` 를 붙인다. 커버리지 질의는 `NOT EXISTS` 6개를 압축 하이퍼테이블에 거는 가장 무거운 쿼리인데 timeout 이 없다. `docker exec` 자체에도 타임아웃이 없어 DB 가 멈추면 크론 실행이 끝나지 않는다(N-09).
 - 거래일 달력을 따로 두지 않고 `daily_bars`·`sector_index 001`·`ticks` 존재로 판정한다 — 휴장일 오탐을 구조로 막는 이 스크립트의 일관된 규약이다.
-- §5 커버리지: 이 스크립트가 보는 테이블은 daily_bars·supply_demand·credit_balance·sector_index·shares·short_selling·theme_members·news(toss)·earnings_disclosures 다. `consensus`·`earnings`·`daily_bars_raw`·`daily_bars_adjusted`·`naver_research_reports`·`wics_membership`·`index_*` 의 신선도는 보지 않는다(H-03 이 consensus 추가를 제안).
+- §5 커버리지: 이 스크립트가 보는 테이블은 daily_bars·supply_demand·credit_balance·sector_index·shares·short_selling·theme_members·news(toss)·earnings_disclosures·daily_bars_raw 다(+ 메타DB `import_error`). `consensus`·`earnings`·`daily_bars_adjusted`·`naver_research_reports`·`wics_membership`·`index_*` 의 신선도는 보지 않는다(H-03 이 consensus 추가를 제안).
 
 ## 6. 발견 사항
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| N-02 | Medium | `report_failures` 의 창이 "오늘 00:00 KST 이후 시작" 이라 18:10 이후 시작한 태스크 실패(`weekly_wics`·`daily_index_notices`·`daily_bars_raw`·`daily_dart_filing_dates`)는 어느 실행에도 안 잡힌다. 웹훅 URL 미설정이라 콜백 알림도 `alerts.log` 에만 있다. `daily_bars_raw` 는 신선도 점검도 없어 완전히 맹점이다. 창을 "직전 실행 시각 이후"(또는 최근 24시간)로 바꾸면 닫힌다 | `report_failures` |
+| N-02 | Medium | **해결(#59: 24시간 창·`report_bars_raw_freshness`)** `report_failures` 의 창이 "오늘 00:00 KST 이후 시작" 이라 18:10 이후 시작한 태스크 실패(`weekly_wics`·`daily_index_notices`·`daily_bars_raw`·`daily_dart_filing_dates`)는 어느 실행에도 안 잡힌다. 웹훅 URL 미설정이라 콜백 알림도 `alerts.log` 에만 있다. `daily_bars_raw` 는 신선도 점검도 없어 완전히 맹점이다. 창을 "직전 실행 시각 이후"(또는 최근 24시간)로 바꾸면 닫힌다 | `report_failures` |
 | N-04 | Medium | 토스 차단(10-30~) 이후 평일마다 `report_failures`(토스 태스크 4건)와 `report_toss_news_freshness` 가 매 실행 울려 경보 1건이 상시화됐다. 새 실패가 같은 알림 본문 안에 묻힌다. 차단을 알고 있는 동안은 그 둘을 한 줄 "알려진 장애" 로 접거나, 수집을 코드에서 끄는 결정이 필요하다(§1 승인 대상) | `report_failures`, `report_toss_news_freshness`, 끝의 `alert.sh warn` |
-| N-08 | Low | Airflow import error 점검이 없다. `_common.py` 가 파싱 시점에 collectors 세 모듈을 import 하므로 하나가 깨지면 전 DAG 가 import error — `report_failures`(실행 없음)·`report_paused`(paused 아님)로 안 보인다. `SELECT filename FROM import_error` 한 줄을 `warn` 으로 붙이면 된다 | `report_paused`, `meta_q` |
+| N-08 | Low | **해결(#59: `report_import_errors`)** Airflow import error 점검이 없다. `_common.py` 가 파싱 시점에 collectors 세 모듈을 import 하므로 하나가 깨지면 전 DAG 가 import error — `report_failures`(실행 없음)·`report_paused`(paused 아님)로 안 보인다. `SELECT filename FROM import_error` 한 줄을 `warn` 으로 붙이면 된다 | `report_paused`, `meta_q` |
 | N-09 | Low | `report_coverage`·`report_short_selling`·`report_theme_freshness`·`report_replication` 에 statement_timeout 이 없고 `docker exec` 타임아웃도 없다. `ts_psql` 안에서 `-c "SET statement_timeout='30s'"` 를 기본으로 앞세우면 한 곳에서 끝난다 | `ts_psql`, 각 report_* |
 | N-10 | Low | `env_get` 이 따옴표를 벗기지 않고 `tail -n 1` 도 없다 — `.env` 에 따옴표 값·중복 키가 생기면 psql `-U`·`-d` 가 틀린 값으로 간다. alert.sh 의 `env_get` 과 맞춘다 | `env_get` |
 | N-13 | Low | 머리 주석 "커버리지 6개 테이블" — 질의는 5개(`short_selling` 은 `report_short_selling` 으로 분리됐다) | `report_coverage` 주석 |
@@ -128,4 +130,5 @@
 - `tests/test_toss_news_monitor.py`: 가짜 `docker`·`date` 로 스크립트를 통째로 돌려 `report_toss_news_freshness` 를 본다 — 신선·전 거래일 수집·둘 다 묵음·한쪽만 묵음·수집 이력 없음·DB 다운, 경보가 `ALERT_LOG` 까지 가는지.
 - `tests/test_earnings_disclosures_monitor.py`: 정상·주말 공백·런 멈춤·첫 런 시한 전후·데이터 정체·40일 미만 비수기·DB 실패.
 - `tests/test_paper_ledger_monitor.py`: 전부 신선·`시작 전` 허용과 그 시한·장부 정체·팔별 경보·오늘/과거 `실패:`·죽은 크론·로그 파일 없음·워크트리 없음·주말 기대일·DB 다운·달력 정체(ticks)·mtf30 정체/표류.
-- 빈틈: `report_coverage`(주말/오전 건너뛰기, 100 임계값, 휴장일 틱 판정), `report_short_selling`(0행·절반 미만), `report_failures`, `report_paused`, `report_replication`, `report_theme_freshness`, `report_backup_freshness`(36시간 경계) — 이 일곱 개는 테스트가 없다. `env_get` 의 따옴표·중복 키도 없다. CI 는 셸 스크립트에 shellcheck 를 돌리지 않는다.
+- `tests/test_health_check_gaps.py`: `report_failures` 24시간·end_date 창과 조회 실패, `report_import_errors`(없음·있음·조회 실패·빈 답), `report_bars_raw_freshness`(신선·18:10·묵음·이력 없음·반쪽·DB 다운).
+- 빈틈: `report_coverage`(주말/오전 건너뛰기, 100 임계값, 휴장일 틱 판정), `report_short_selling`(0행·절반 미만), `report_paused`, `report_replication`, `report_theme_freshness`, `report_backup_freshness`(36시간 경계) — 이 여섯 개는 테스트가 없다. `env_get` 의 따옴표·중복 키도 없다. CI 는 셸 스크립트에 shellcheck 를 돌리지 않는다.
