@@ -97,7 +97,7 @@ URL 인코딩 없이 만드는 `dags/_common.timescale_dsn` 과 짝). 사용자 
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Low | `_DSN_RE` 가 `/`·`@` 든 비밀번호를 못 가린다 | `config._DSN_RE` | AUDIT L-02 |
+| Low | **해결(#58, 생성 쪽)**: `timescale_dsn` 이 비밀번호를 퍼센트 인코딩해 `/`·`@` 가 DSN 에 안 나온다. 정규식 자체는 그대로 — 원래: `_DSN_RE` 가 `/`·`@` 든 비밀번호를 못 가린다 | `config._DSN_RE` | AUDIT L-02 |
 | Low | `_QUERY_SECRET_RE` 의 `\b` 가 `access_token=`·`myapi_key=` 를 놓친다 | `config._QUERY_SECRET_RE` | AUDIT L-04(엣지 테스트가 `xfail(strict)` 로 고정) |
 | Low | `repo_root()` 가 레포 상위를 가리켜 `.env` 폴백이 엉뚱한 파일을 읽는다 | `config.repo_root` | AUDIT §4 데드코드 표(ID 없음) |
 | Low | `DART_KEY_ENV_VARS` 는 `_4` 까지인데 `airflow-init` 시딩은 `_3` 까지 | `config.DART_KEY_ENV_VARS` ↔ `docker-compose.airflow.yml` | ARCHITECTURE §6 "확인 필요" |

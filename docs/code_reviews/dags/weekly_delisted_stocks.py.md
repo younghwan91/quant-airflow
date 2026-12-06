@@ -90,7 +90,7 @@ python -m collectors.naver_supply_demand --db <timescale_dsn()>
 |---|---|---|---|
 | H-04 | High | `frgn.naver` 폐기 의심 + 빈 응답을 "자료 없음" 마커로 영구화, exit 0 | `backfill_delisted_flow` → `collectors.naver_supply_demand` |
 | M-04 | Medium | `krx_delisted` 0건 성공 | `collect_delisted` → `collectors.krx_delisted` |
-| M-03 | Medium | 네 태스크 argv 에 DSN | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: 네 태스크 argv 에 DSN | `"--db", timescale_dsn()` |
 | 신규 N-03 | Medium | 시간 상한 없음 — 175분 실측이 있는 DAG 다. `backfill_delisted_bars` 가 걸리면 센서는 90분 뒤 포기하지만 이 DAG 런은 `max_active_runs=1` 로 다음 주를 막는다 | 네 `@task` |
 | 관찰 | — | `backfill_delisted_flow` 는 데이터 의존 없이 체인 끝에 묶여 `dart_shares` 실패에 같이 빠진다. `backfill_delisted_bars >> [shares, flow]` 로 나누면 한쪽 실패가 다른 쪽을 막지 않는다 | `collect_delisted() >> ... >> backfill_delisted_flow()` |
 | 관찰 | — | H-04 로 엔드포인트가 죽었다면 마지막 태스크는 매주 헛돌며 마커만 쌓는다 — 태스크 제거는 §1 승인 대상(수집 대상 축소) | `backfill_delisted_flow` |

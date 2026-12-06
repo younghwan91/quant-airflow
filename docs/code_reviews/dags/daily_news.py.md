@@ -82,7 +82,7 @@ python -m collectors.news_judge --db <timescale_dsn()>
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
 | M-04 | Medium | `news_dart` 키 없음·평일 0건이 성공 | `collectors.news_dart.collect`·`main` |
-| M-03 | Medium | argv 에 DSN | 세 태스크 |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | 세 태스크 |
 | 신규 N-04 | Medium | 토스 차단(10-30~)이 풀리지 않는 한 이 DAG 는 하루 두 번 실패 태스크를 만든다. `premarket_news_judgment`·`daily_toss_company_news` 와 합쳐 평일마다 최종 실패 4건 + 헬스체크 `report_failures`·`report_toss_news_freshness` 경보가 매 점검 울려, 경보 채널이 상시 켜진 상태다 — 새 실패가 묻힌다. 차단이 장기화하면 토스 태스크를 끄는 것(§1 수집 대상 축소 — 승인 필요)이나 차단을 "알려진 상태" 로 분리하는 방법이 있다 | `collect_toss_news` |
 | 신규 N-03 | Medium | 시간 상한 없음 — `judge_news` 가 배치 대기로 길어지면 다음 런이 밀린다 | `@task(...)` 셋 |
 | 관찰 | — | 토스 실패 재시도 10분이 `judge_news` 시작을 매 런 10분 늦춘다. 차단 동안은 재시도가 확정적으로 헛돈다 | `DEFAULT_TASK_KW` |

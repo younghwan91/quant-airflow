@@ -60,7 +60,7 @@ python -m collectors.short_credit --market all --prod --days 10 --db <timescale_
 | M-05 | Medium | 공매도·신용 필드 빈 값 → 0(NULL≠0 위반) | `storage.to_int` |
 | 신규 N-07 | Low(확인 필요) | 이 DAG 의 ~48분 세션이 10:05 catchup·화 10:10 listed_shares 로그인과 겹친다. "나중 로그인이 앞 토큰을 무효화한다"(`daily_collection` 주석)가 맞다면 이 세션은 kiwoom-client 의 `return_code 3` 자동 재발급(`TOKEN_ERROR_RETURN_CODES`)으로만 살아남고, 두 세션이 서로 재발급하는 핑퐁이 생길 수 있다. 이미지의 kiwoom-client 버전에 그 재발급이 있는지 확인이 필요하다(형제 venv 에서만 확인) | `weekly_listed_shares` docstring, `daily_collection.collect_sector` 주석 |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 걸리면 키움 토큰을 붙잡은 채 다음 날 10:00 런까지 막는다 | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 
 ## 7. 테스트 커버리지
 

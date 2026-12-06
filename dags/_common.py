@@ -30,7 +30,7 @@ from airflow.models import Variable
 sys.path.insert(0, "/opt/airflow")
 
 from collectors.config import DART_KEY_ENV_VARS  # noqa: E402
-from collectors.proc import stream_subprocess  # noqa: E402
+from collectors.proc import hide_db_dsn, stream_subprocess  # noqa: E402
 from collectors.alert import format_task_failure, notify  # noqa: E402
 from collectors.settings import TimescaleSettings  # noqa: E402
 
@@ -235,9 +235,12 @@ def run_collector(
         subprocess.CalledProcessError: 종료 코드가 0 이 아닐 때(cmd 는 마스킹됨).
     """
     print(f"$ {_masked(cmd)}", flush=True)
+    # DSN 은 argv 가 아니라 자식 환경변수로 — argv 는 ps·/proc/<pid>/cmdline 에 보인다(AUDIT M-03).
+    # 로그 줄(위)과 실패 메시지(아래)는 원래 cmd 를 _masked 로 찍는다 — 형식이 예전과 같다.
+    child_cmd, child_env = hide_db_dsn(cmd, env)
     # 스트리밍·버퍼링·줄 단위 마스킹은 collectors.proc 이 담당한다 — 콜렉터 쪽에서도
     # 같은 보장이 필요해서(sharadar_build 가 opt-factor 를 띄운다) 그 레이어로 내렸다.
-    rc = stream_subprocess(cmd, env=env, cwd=cwd)
+    rc = stream_subprocess(child_cmd, env=child_env, cwd=cwd)
     if rc != 0:
         # 마스킹된 cmd로 던진다 — CalledProcessError.__str__가 cmd를 그대로 찍어
         # 원본을 넘기면 실패할 때마다 트레이스백에 DSN 비밀번호가 남는다(실측).

@@ -59,7 +59,7 @@ python -m collectors.dart_filing_dates --recent-days 14 --max-calls 400 --db <ti
 |---|---|---|---|
 | 신규 N-02 | Medium(이 DAG 엔 부분) | 20:10 시작이라 18:10 헬스체크 `report_failures` 에 영영 안 잡힌다. 다만 `report_earnings_disclosures` 의 96시간 성공 런 검사가 나흘 안에 잡는다 — 하루 이틀 실패는 웹훅 없으면 `alerts.log` 에만 | `daily_health_check.sh` `report_failures`·`report_earnings_disclosures` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 | M-01(연관) | Medium | 이 테이블이 매일 채워지면 `earnings_backfill --knowledge-date avail` 의 마감일 대신 실제 접수일을 쓸 수 있다 — 고칠 곳은 `dart_earnings` | AUDIT M-01 |
 
 ## 7. 테스트 커버리지

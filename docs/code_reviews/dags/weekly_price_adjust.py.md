@@ -63,7 +63,7 @@ python -m swing_it.price_adjust --rebuild-db --db <timescale_dsn()>
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| M-03 | Medium | argv 에 DSN | `rebuild_adjusted` |
+| M-03 | Medium | **남음(#58 범위 밖)**: `swing_it.price_adjust` 는 `env:` 센티널을 몰라 `hide_db_dsn` 이 이 argv 는 그대로 둔다 — swing-it 쪽이 `env:` 를 풀거나 `KR_QUANT_DB` 폴백을 지원해야 닫힌다. 원래: argv 에 DSN | `rebuild_adjusted` |
 | 신규 N-05 | Low | `failed_states` 없음 — `backfill_delisted_bars` 가 최종 실패해도 90분 대기 후 "시간 초과" 로 실패한다. 원인이 알림에서 가려진다 | `wait_for_delisted_bars` |
 | 신규 N-03 | Medium | `rebuild_adjusted` 시간 상한 없음 | `@task(**DEFAULT_TASK_KW)` |
 | 신규 N-13 | Low | docstring·주석의 "스택 기동", "머신이 꺼져 있는 시간", "PARALLELISM 3", "kr-quant" 표현이 낡았다. 또 `weekly_delisted_stocks` 의 `backfill_delisted_bars` 는 retry_delay 20분이라 실패→재시도 경로만으로 35분 간격을 넘는다 — 센서가 있어 안전하지만 docstring 의 "175.3분" 사례가 유일한 근거처럼 읽힌다 | 모듈 docstring, `schedule` 주석 |

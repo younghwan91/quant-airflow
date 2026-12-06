@@ -55,7 +55,7 @@ python -m collectors.wics --db <timescale_dsn()> --since 2026-10-01
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| M-03 | Medium | argv 에 DSN | `collect_wics` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | `collect_wics` |
 | 신규 N-02 | Medium | 18:25 시작이라 헬스체크 `report_failures` 의 사각(18:10 이후 시작 → 다음 날 11:35 에도 "오늘 이후" 가 아님). `wics_membership` 신선도 점검도 없다 — 11-02 사고(세 주 빈칸)와 같은 모양의 조용한 정지가 재발할 수 있다 | `daily_health_check.sh` `report_failures` |
 | 신규 N-03 | Medium | 시간 상한 없음(평소 30초) | `@task(**DEFAULT_TASK_KW)` |
 | 관찰 | — | 거래일 달력이 `daily_bars` 005930 이라 일봉 수집이 멈추면 이 DAG 도 조용히 0건 성공한다 — 다음 런이 메우는 구조라 손실은 아니다 | `collectors.wics.collect` |

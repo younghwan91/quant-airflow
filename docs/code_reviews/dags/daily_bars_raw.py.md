@@ -91,10 +91,10 @@ python -m collectors.daily_bars --prod --rate 0.9 --days 15 --codes 278530,06950
 |---|---|---|---|
 | H-01 | High | 전종목 실패에도 exit 0 — `daily_bars_raw` 가 하루 통째로 비어도 초록 | `collectors.daily_bars.main` `return 0` |
 | H-02 | High | ka10099 빈 목록이면 0종목 성공 | `kiwoom_cli.build_universe` |
-| M-03 | Medium | `--db` 에 DSN(비밀번호 포함)이 명령줄로 — `ps`·`/proc/<pid>/cmdline` 노출 | 세 태스크의 `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: `--db` 에 DSN(비밀번호 포함)이 명령줄로 — `ps`·`/proc/<pid>/cmdline` 노출 | 세 태스크의 `"--db", timescale_dsn()` |
 | 신규 N-02 | Medium | 19:00 시작이라 18:10 헬스체크 뒤다. `report_failures` 는 "오늘 00:00 이후 시작" 만 보므로 다음 날 11:35 에도 안 잡히고, 이 테이블은 헬스체크 신선도 점검 대상도 아니다. 웹훅 URL 이 없으면 최종 실패는 `alerts.log` 에만 남는다 | `daily_health_check.sh` `report_failures`·`report_coverage` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 키움 응답이 걸리면 태스크가 무한 running, `max_active_runs=1` 이 다음 날 런을 막고 토큰을 06:30 `daily_finalize` 까지 잡을 수 있다 | 세 `@task(**DEFAULT_TASK_KW)` |
-| L-02 | Low | DSN URL 인코딩 없음 | `_common.timescale_dsn` |
+| L-02 | Low | **해결(#58)**: `TimescaleSettings.dsn` 이 사용자·비밀번호를 퍼센트 인코딩 — 원래: DSN URL 인코딩 없음 | `_common.timescale_dsn` |
 
 ## 7. 테스트 커버리지
 

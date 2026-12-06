@@ -60,7 +60,7 @@ python -m collectors.krx_index_changes --db <timescale_dsn()>
 | 신규 N-20 | Medium | 목록 0건 = 성공. 게시판 HTML 이 바뀌어 `posts()` 정규식이 안 맞으면 매일 `posts 0` exit 0 으로 초록이고, 6·12월 정기변경 발표를 통째로 놓친다(swing-it 편입 모의매매가 발표 당일 진입). 2015~ 전 기간 목록이 0건일 수는 없으니 `stats["posts"] == 0` 이면 예외가 맞다(§5) | `collectors.krx_index_changes.Board.posts`·`collect`·`main` |
 | 신규 N-02 | Medium | 18:30 시작이라 18:10 헬스체크 뒤 — 최종 실패가 어떤 헬스체크 로그에도 안 나온다(웹훅 없으면 `alerts.log` 만). 이 테이블 신선도 점검도 없다 | `daily_health_check.sh` `report_failures` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 목록 1,000쪽 상한 루프·HTTP 걸림이면 무한 running | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 
 ## 7. 테스트 커버리지
 

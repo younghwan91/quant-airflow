@@ -16,6 +16,7 @@ repos.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from datetime import date, timedelta
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .schemas import StockRecord, SweepStats
-from .settings import LIMITS
+from .settings import DB_ENV_REF_PREFIX, LIMITS
 
 _PG_PREFIXES = ("postgresql://", "postgres://")
 
@@ -525,20 +526,57 @@ def default_db_path() -> Path:
     return Path(__file__).resolve().parents[1] / "data" / "kr_quant.db"
 
 
+def resolve_db_ref(db_path: str | Path | None) -> str | Path | None:
+    """``env:<이름>`` 센티널이면 그 환경변수 값으로 바꾸고, 아니면 그대로 돌려준다.
+
+    ``dags/_common.run_collector`` 는 DSN 을 argv 에 싣지 않으려고 ``--db env:KR_QUANT_DB``
+    를 넘기고 DSN 은 환경변수 ``KR_QUANT_DB`` 로 준다(AUDIT M-03, ``collectors.proc.hide_db_dsn``).
+    직접 실행에서 ``--db postgresql://...``·sqlite 경로를 주는 쓰임은 그대로다.
+
+    Args:
+        db_path: ``--db`` 값(DSN·sqlite 경로·센티널) 또는 ``None``.
+
+    Returns:
+        센티널이면 환경변수 값, 아니면 ``db_path`` 그대로.
+
+    Raises:
+        RuntimeError: 센티널이 가리키는 환경변수가 없거나 비었을 때. 조용히 sqlite
+            파일 ``env:KR_QUANT_DB`` 를 만들어 빈 DB 를 보는 것보다 크게 죽는 게 낫다(CLAUDE.md §5).
+            메시지에는 변수 이름만 담는다(DSN 은 담지 않는다).
+    """
+    if not (isinstance(db_path, str) and db_path.startswith(DB_ENV_REF_PREFIX)):
+        return db_path
+    name = db_path[len(DB_ENV_REF_PREFIX):]
+    value = os.environ.get(name) if name else None
+    if not value:
+        raise RuntimeError(
+            f"--db {db_path}: 환경변수 {name or '(이름 없음)'} 가 없거나 비어 있다 — "
+            "DAG 에선 run_collector 가 넣는다. 직접 실행이면 DSN·sqlite 경로를 --db 에 주거나 그 변수를 export 한다"
+        )
+    return value
+
+
 def connect(db_path: str | Path | None = None) -> Any:
     """Open a connection with row access.
 
     ``db_path`` starting with ``postgresql://``/``postgres://`` opens Postgres
     (e.g. TimescaleDB) via psycopg2. Anything else is treated as a sqlite file
     path (default: ``<repo>/data/kr_quant.db``, dirs created as needed).
+    ``env:<NAME>`` (e.g. ``env:KR_QUANT_DB``) is first replaced by that
+    environment variable's value — see :func:`resolve_db_ref`.
 
     Args:
-        db_path: Postgres DSN 또는 sqlite 파일 경로. 비우면 :func:`default_db_path`.
+        db_path: Postgres DSN, sqlite 파일 경로, 또는 ``env:<이름>`` 센티널.
+            비우면 :func:`default_db_path`.
 
     Returns:
         psycopg2 connection(Postgres) 또는 ``row_factory=sqlite3.Row`` 이고
         ``SCHEMA`` 가 적용된 ``sqlite3.Connection``.
+
+    Raises:
+        RuntimeError: ``env:`` 센티널의 환경변수가 없을 때(:func:`resolve_db_ref`).
     """
+    db_path = resolve_db_ref(db_path)
     if isinstance(db_path, str) and db_path.startswith(_PG_PREFIXES):
         import psycopg2  # noqa: PLC0415 — optional dep, only needed for this path
 

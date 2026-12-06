@@ -60,7 +60,7 @@ python -m collectors.listed_shares --market all --prod --db <timescale_dsn()>
 |---|---|---|---|
 | H-01 | High | 종목별 실패 exit 0 | `collectors.listed_shares.main` `return 0` |
 | H-02 | High | 빈 유니버스 성공 | `kiwoom_cli.build_universe` |
-| M-03 | Medium | argv 에 DSN | `collect_listed_shares` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | `collect_listed_shares` |
 | 신규 N-07 | Low(확인 필요) | 5분 간격 가드 설명과 토큰 무효화 메커니즘이 레포 안에서 서로 다르게 적혀 있고, 실제로는 세션이 겹친다. 이미지의 kiwoom-client 가 `return_code 3` 에서 재발급하는지 확인하고, 재발급 핑퐁(두 프로세스가 번갈아 토큰을 갈아치우는 것)이 요청 수를 늘리는지 로그로 잰다 | docstring "10:05 와의 5분 간격", `daily_collection.collect_sector` 주석 |
 | 신규 N-03 | Medium | 시간 상한 없음 | `@task(**DEFAULT_TASK_KW)` |
 | 신규 N-13 | Low | "컨테이너 기동(10:00) 10분 후", "오전 창" 은 24/7 전환 전 서술 | docstring, `schedule` 주석 |

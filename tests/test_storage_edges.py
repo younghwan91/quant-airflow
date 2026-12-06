@@ -169,6 +169,48 @@ def test_connect_sqlite_creates_missing_parent_dirs(tmp_path):
         con.close()
 
 
+# ── connect: env:KR_QUANT_DB 센티널(AUDIT M-03) ─────────────────────────────
+
+
+def test_connect_env_sentinel_reads_dsn_from_environment(monkeypatch):
+    monkeypatch.setenv("KR_QUANT_DB", "postgresql://u:pw@h:5432/db")
+    fake = MagicMock()
+    with patch("psycopg2.connect", return_value=fake) as pg_connect:
+        con = connect("env:KR_QUANT_DB")
+    assert con is fake
+    pg_connect.assert_called_once_with("postgresql://u:pw@h:5432/db")
+
+
+def test_connect_env_sentinel_can_point_at_sqlite_path(monkeypatch, tmp_path):
+    path = tmp_path / "via_env.db"
+    monkeypatch.setenv("KR_QUANT_DB", str(path))
+    con = connect("env:KR_QUANT_DB")
+    try:
+        assert path.exists()
+    finally:
+        con.close()
+    assert not (tmp_path / "env:KR_QUANT_DB").exists()
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_connect_env_sentinel_missing_variable_fails_loudly(monkeypatch, tmp_path, value):
+    monkeypatch.chdir(tmp_path)
+    if value is None:
+        monkeypatch.delenv("KR_QUANT_DB", raising=False)
+    else:
+        monkeypatch.setenv("KR_QUANT_DB", value)
+    with patch("psycopg2.connect") as pg_connect, pytest.raises(RuntimeError, match="KR_QUANT_DB"):
+        connect("env:KR_QUANT_DB")
+    pg_connect.assert_not_called()
+    assert list(tmp_path.iterdir()) == []  # sqlite 파일 "env:KR_QUANT_DB" 를 몰래 만들지 않는다
+
+
+def test_resolve_db_ref_leaves_dsn_path_and_none_alone():
+    assert storage.resolve_db_ref("postgresql://u:pw@h/db") == "postgresql://u:pw@h/db"
+    assert storage.resolve_db_ref("data/x.db") == "data/x.db"
+    assert storage.resolve_db_ref(None) is None
+
+
 # ── fetchone / fetchall / execute ───────────────────────────────────────────
 
 

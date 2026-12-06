@@ -33,7 +33,7 @@
 
 | 경로 | 읽는 것 | 넘기는 곳 |
 |---|---|---|
-| `timescale_dsn()` | 컨테이너 env `TIMESCALE_USER`·`TIMESCALE_PASSWORD`·`TIMESCALE_HOST`·`TIMESCALE_PORT`·`TIMESCALE_DB` | 각 DAG 가 `"--db", timescale_dsn()` 로 **자식 argv** 에 싣는다(AUDIT M-03). `daily_finalize.check_data_quality` 만 `KR_QUANT_DB` env 로 넘긴다 |
+| `timescale_dsn()` | 컨테이너 env `TIMESCALE_USER`·`TIMESCALE_PASSWORD`·`TIMESCALE_HOST`·`TIMESCALE_PORT`·`TIMESCALE_DB` | 각 DAG 가 `"--db", timescale_dsn()` 로 넘기면 `run_collector` 가 `python -m collectors.*` 에 한해 argv 엔 `env:KR_QUANT_DB` 를 남기고 DSN 은 자식 env `KR_QUANT_DB` 로 옮긴다(AUDIT M-03, #58). `swing_it.price_adjust` 세 태스크(daily_price_adjust·daily_finalize·weekly_price_adjust)는 센티널을 몰라 그대로 argv 다. `daily_finalize.check_data_quality` 만 `KR_QUANT_DB` env 로 넘긴다 |
 | `*_env()` | Airflow Variables(메타DB, Fernet) — `airflow-init` 이 기동 때 `.env` 값으로 `variables set` | 자식 프로세스 env 에만. 스케줄러 프로세스 env 는 건드리지 않는다(사본을 만든다) |
 | `run_collector` | `cmd`, `env`(None 이면 스케줄러 워커의 env 를 그대로 상속 — `TIMESCALE_PASSWORD` 포함) | `stream_subprocess` 가 자식 stdout 을 줄마다 `mask_secrets` 거쳐 `print` → 태스크 로그 |
 | `alert_task_failure` | `context["task_instance"]`(dag_id·task_id·try_number·log_url), `run_id`, `exception` | `collectors.alert.format_task_failure` → `notify("error", ...)` → 웹훅(없으면 `logs/alerts.log`) |
@@ -56,8 +56,8 @@ Variables 의 키는 `Variable.get` 마다 메타DB 를 읽는다. `*_env()` 는
   하나뿐이고 `dagrun_timeout` 은 어디에도 없다(신규 N-03).
 
 ### `timescale_dsn`
-- 사용자·비밀번호를 URL 인코딩하지 않는다 — `@`·`/`·`:`·`%` 가 든 비밀번호면 DSN 이 깨진다(AUDIT L-02).
-- 결과가 argv 로 가므로 `ps`·`/proc/<pid>/cmdline`·`docker top` 에 보인다(AUDIT M-03). `_masked` 는 태스크 로그 줄만 가린다.
+- 사용자·비밀번호는 `TimescaleSettings.dsn` 이 퍼센트 인코딩한다(#58, AUDIT L-02 해결) — libpq 가 URI userinfo 를 디코딩하므로 접속값은 같고, `mask_dsn` 도 인코딩된 비밀번호를 통째로 가린다.
+- 결과는 `run_collector` 가 자식 env 로 옮긴다(#58) — `ps`·`/proc/<pid>/cmdline` 엔 `env:KR_QUANT_DB` 만 보인다. 예외: `swing_it.price_adjust`(센티널을 모른다).
 
 ### `kiwoom_env` / `dart_env` / `claude_env` / `sharadar_env`
 - 필수 키는 `Variable.get(name)` — 없으면 `KeyError` 로 태스크가 즉시 실패(재시도 1회 뒤 알림). 조용한 성공은 없다.
@@ -82,7 +82,7 @@ Variables 의 키는 `Variable.get` 마다 메타DB 를 읽는다. `*_env()` 는
 
 - §4 "`subprocess.run` 직접 호출 금지" 를 이 모듈이 구현한다. `import subprocess` 는 예외 클래스 때문에만 쓴다.
 - 자격증명 원칙(`docs/operations.md` "시크릿 처리"): 키움·DART·Anthropic·Sharadar 키는 컨테이너 env 에 없고 자식 env 에만 주입 — 지킨다.
-  TimescaleDB 비밀번호만 예외로 컨테이너 평문 env 이고, 게다가 argv 로 간다(M-03).
+  TimescaleDB 비밀번호만 예외로 컨테이너 평문 env 다(argv 노출 M-03 은 #58 에서 `python -m collectors.*` 한정 해결).
 - 파싱 시점 import 결합: `collectors/config.py`·`proc.py`·`alert.py` 를 고치는 커밋은 DAG 23개의 파싱을 함께 건다. CI 의 "Test" 단계가
   세 모듈을 import 하므로 문법·의존 오류는 푸시 전에 걸리지만, 운영 이미지(파이썬 3.11, 이미지에 구운 라이브러리)와 CI 설치가 어긋나는
   경우는 운영에서만 터진다. 그때 헬스체크에는 import error 점검이 없다(신규 N-08).
@@ -91,8 +91,8 @@ Variables 의 키는 `Variable.get` 마다 메타DB 를 읽는다. `*_env()` 는
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| M-03 | Medium | DSN(비밀번호 포함)이 모든 수집기 argv 로 간다. `_masked` 는 로그만 가린다 | `timescale_dsn`, `run_collector` |
-| L-02 | Low | DSN URL 인코딩 없음, 마스킹 정규식이 `/` 든 비밀번호를 못 가린다 | `timescale_dsn`, `collectors.config._DSN_RE` |
+| M-03 | Medium | **해결(#58, swing_it.price_adjust 세 태스크 제외)**: `run_collector` → `collectors.proc.hide_db_dsn` 이 `python -m collectors.*` 의 `--db <DSN>` 을 `env:KR_QUANT_DB` 로 바꾸고 DSN 은 자식 env 로 — 원래: DSN(비밀번호 포함)이 모든 수집기 argv 로 간다. `_masked` 는 로그만 가린다 | `timescale_dsn`, `run_collector` |
+| L-02 | Low | **해결(#58)**: `TimescaleSettings.dsn` 이 사용자·비밀번호를 퍼센트 인코딩 — 원래: DSN URL 인코딩 없음, 마스킹 정규식이 `/` 든 비밀번호를 못 가린다 | `timescale_dsn`, `collectors.config._DSN_RE` |
 | AUDIT 데드코드 표 | Low | `sharadar_env` docstring 이 없는 `collectors.sharadar_us` 를 인용 | `sharadar_env` |
 | 신규 N-03 | Medium | `DEFAULT_TASK_KW`·`run_collector` 어디에도 시간 상한이 없다 — 걸린 수집기는 무한 `running`, `max_active_runs=1` 이 다음 런을 막고, 헬스체크는 `running` 을 안 본다. 키움 태스크면 다음 키움 시각까지 토큰을 쥔다. `DEFAULT_TASK_KW` 에 태스크별 실측 ×2~3 의 `execution_timeout` 을 넣는 방법이 있다(값은 DAG 마다 다르니 DAG 쪽에서 덮어쓴다) | `DEFAULT_TASK_KW`, `run_collector` |
 | 신규 N-08 | Low | 파싱 시점에 collectors 세 모듈을 import — 하나가 깨지면 DAG 23개가 import error. `daily_health_check.sh` 는 `import_error` 테이블을 보지 않아 "실행 0회" 로만 드러난다(§5) | 모듈 머리 `from collectors... import` |

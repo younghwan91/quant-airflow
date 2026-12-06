@@ -59,7 +59,7 @@ python -m collectors.dart_earnings --db-table --multi-batch --all-codes --from-y
 | M-01 | Medium | 늦게 낸 실적(예: 반기보고서를 마감 뒤 낸 종목)에 `knowledge_date = avail`(마감일). `earnings_disclosures` 가 이제 매일 채워지니 `max(avail, 실제 접수일)` 로 | `collectors.dart_earnings` `kd = avail if knowledge_date == "avail"` |
 | 신규 N-13 | Low | docstring 낡음 — "월 1회(매월 1일 10:00 KST)로 내린 이유"(실제 매주 일), "어차피 다음날 18:00 스케줄이 이어받음"(18:00 런 없음), `wait_and_stop.sh` 가동 창 서술(24/7 전환으로 무의미), 데코레이터 주석 "스택 기동(cron 10:00) 직후" | 모듈 docstring, `@dag` 주석 |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 과거 3.5시간짜리 실행 전례가 있는 DAG다 | `@task(retries=2, …)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 | — | 정보 | `FROM_YEAR` 주석 "사용자 확인 필요한 기본값" 이 계속 미해결로 남아 있다. 2016 이전 실적은 `earnings_dart_doc`(034, 원문 파싱, 정의가 달라 안 섞는다)이 맡으므로 2016 시작은 지금 구조와 맞다 — 주석만 정리 대상 | `FROM_YEAR` |
 
 ## 7. 테스트 커버리지

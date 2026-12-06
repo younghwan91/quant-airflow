@@ -211,7 +211,7 @@ Postgres 세션에 `statement_timeout=600s`, `lock_timeout=30s`.
 원장 → 옆 표에 없는 (code, date) 중 `shares_original` 이 있는 것만. 값이 정정본과 다른 건수를 찍는다. `--expect-rows` 필수.
 
 ### `main()`
-§2. `args.db` 가 없으면 `KR_QUANT_DB` 를 쓴다(명령줄 DSN 회피 — data_checks 와 같은 이유; DAG 는 아직 `--db` 로 넘긴다, M-03).
+§2. `args.db` 가 없으면 `KR_QUANT_DB` 를 쓴다(명령줄 DSN 회피 — data_checks 와 같은 이유; DAG 는 `--db` 로 넘기지만 `run_collector` 가 `env:KR_QUANT_DB` 센티널로 바꾼다, M-03 #58).
 
 ## 5. 불변식·규약
 
@@ -226,7 +226,7 @@ Postgres 세션에 `statement_timeout=600s`, `lock_timeout=30s`.
 
 | ID | 등급 | 심볼 | 내용 |
 |---|---|---|---|
-| M-03 관련 | Info | DAG → `--db` | `main` 은 `KR_QUANT_DB` 폴백을 이미 지원하지만 두 DAG 는 DSN 을 명령줄로 넘긴다(AUDIT M-03). DAG 만 바꾸면 된다. |
+| M-03 관련 | Info | DAG → `--db` | **해결(#58)**: DAG 파일은 그대로, `run_collector` 가 argv 의 DSN 을 `env:KR_QUANT_DB` 로 바꾸고 `storage.connect` 가 푼다. |
 | ARCH 확인 필요 | Info | `collect_keys` | `DART_KEY_ENV_VARS` 는 `_4` 까지, `airflow-init` 시딩은 `_3` 까지(ARCHITECTURE §6). 운영 DAG 의 로테이션 키는 최대 3개. |
 | S-1 (신규) | Low | `drop_unit_errors` | 중앙값 기반이라 **모든 점이 같은 배수로 틀리고 reference 가 없으면** 비율 검사가 통과한다(1e10 상한만 남는다). 폐지 종목처럼 DB 에 키움 값이 없는 종목에서 매년 천 주 단위로 낸 회사는 ×1,000 값이 1e10 미만이면 그대로 들어간다. 원천 오류라 검출 근거가 없을 수 있으나, 시세(`daily_bars` 종가 × 주식수 = 시총) 상한 같은 보조 판정이 없다. |
 | S-2 (신규) | Info | `shares_series`, `_run` | 전 키 소진 예외가 종목 중간 연도에서 나면 그 종목의 앞 연도 결과(이미 쓴 콜)가 버려진다 — 다음 실행이 같은 연도를 다시 부른다. 정확성 문제는 아니고 콜 낭비(종목당 최대 연도 수 × 4콜). |
