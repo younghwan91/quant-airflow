@@ -460,6 +460,36 @@ SELECT coalesce(max(rcept_dt)::text, '') || '|' || coalesce((current_date - max(
     return 0
 }
 
+# consensus(네이버 컨센서스, daily_consensus 평일 17:00). 0행 런이 `DONE rows=0` exit 0 이었고(감사 H-03, 수집기는
+# 이제 exit 1) 헬스체크 대상도 아니었다 — 0행이 이어지면 다음 실행의 90일 유니버스가 줄어 스스로 굳는다.
+# 기대일 = 마지막 거래일(daily_bars 달력, report_toss_news_freshness 와 같은 규약). 11:35 엔 오늘 17:00 수집 전이라
+# 전 거래일, 18:00 이후(18:10 점검)엔 오늘 daily_bars(16:00 수집)가 있으면 오늘이다. 휴장일엔 기대일도 안 움직인다.
+# 그 날 행 수도 본다 — 실측 하루 649~660행(2026-11-30~12-04), 반쪽 수집(300 미만)도 경보.
+CONSENSUS_MIN_ROWS=300
+report_consensus_freshness() {
+    local row expected cons_last cons_rows cmp="<"
+    [ "$(date +%H)" -ge 18 ] && cmp="<="
+    row=$(ts_psql -qtA -c "SET statement_timeout='30s'" -c "
+SELECT coalesce((SELECT max(date)::text FROM daily_bars WHERE date $cmp '$today' AND date >= '$today'::date - 30), ''),
+       coalesce((SELECT max(date)::text FROM consensus WHERE date >= '$today'::date - 30), '없음'),
+       (SELECT count(*) FROM consensus WHERE date = (SELECT max(date) FROM consensus WHERE date >= '$today'::date - 30))
+" 2>/dev/null)
+    IFS='|' read -r expected cons_last cons_rows <<< "$row"
+    if [ -z "${expected:-}" ] || [ -z "${cons_last:-}" ] || [ -z "${cons_rows:-}" ]; then
+        warn "consensus: 신선도 점검 실패 (DB 연결 안 됨? consensus/daily_bars 조회 불가)"
+        return 0
+    fi
+    # 날짜는 YYYY-MM-DD 라 문자열 비교가 날짜 비교다. '없음' 은 숫자보다 커서 따로 본다.
+    if [ "$cons_last" = "없음" ] || [[ "$cons_last" < "$expected" ]]; then
+        warn "consensus: 최신 $cons_last 가 기대 거래일 $expected 보다 묵었다 — daily_consensus 로그의 DONE rows= 확인"
+    elif [ "$cons_rows" -lt "$CONSENSUS_MIN_ROWS" ] 2>/dev/null; then
+        warn "consensus: $cons_last 적재 ${cons_rows}행 (< $CONSENSUS_MIN_ROWS, 평소 ~650) — 반쪽 수집"
+    else
+        log "consensus 신선도: 최신 $cons_last ${cons_rows}행 (기대 $expected)"
+    fi
+    return 0
+}
+
 report_coverage
 # report_coverage 와 달리 주말·오전에도 돈다 — 전 거래일을 보는 점검이라
 # "오늘 장이 섰나" 와 무관하고, 토 10:00 의 daily_short_credit 실행분(금요일치)도
@@ -473,6 +503,7 @@ report_toss_news_freshness
 report_backup_freshness
 report_paper_ledger
 report_earnings_disclosures
+report_consensus_freshness
 if [ ${#WARNINGS[@]} -gt 0 ]; then
     printf '%s\n' "${WARNINGS[@]}" | scripts/alert.sh warn "헬스체크 경보 ${#WARNINGS[@]}건 ($today)"
 fi

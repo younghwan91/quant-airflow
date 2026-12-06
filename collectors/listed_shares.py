@@ -39,7 +39,7 @@ import time
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner
+from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
 from .storage import to_int, upsert_shares_outstanding
 
 # ka10001 response field holding 상장주식수, in thousands of shares — verified
@@ -135,7 +135,7 @@ def main() -> int:
     api.close()
     con.close()
     print(f"\n✅ 완료: done={stats['done']} fail={stats['failed']} rows={stats['rows']:,}")
-    return 0
+    return sweep_exit_code(stats)
 
 
 if __name__ == "__main__":

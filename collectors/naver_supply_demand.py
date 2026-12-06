@@ -89,8 +89,12 @@ def parse_flow(html: str, code: str, *, since: str = HISTORY_START) -> list[tupl
     return out
 
 
-def fetch_page(code: str, page: int, *, retries: int = 3, timeout: int = 30) -> str:
-    """한 페이지 HTML. 실패 시 빈 문자열(호출부가 '없음'과 동일 취급)."""
+def fetch_page(code: str, page: int, *, retries: int = 3, timeout: int = 30) -> str | None:
+    """한 페이지 HTML. 재시도 끝에도 통신이 실패하면 ``None``.
+
+    예전엔 실패도 빈 문자열이라 호출부가 "자료 없음" 과 구분하지 못했고, 일시 장애가
+    ``backfill_markers`` 의 영구 "없음" 표시로 굳었다(감사 H-04). 빈 본문(200)은 ``""`` 그대로다.
+    """
     req = urllib.request.Request(f"{URL}?code={code}&page={page}",
                                  headers={"User-Agent": UA})
     for attempt in range(retries):
@@ -100,12 +104,16 @@ def fetch_page(code: str, page: int, *, retries: int = 3, timeout: int = 30) -> 
         except (urllib.error.URLError, TimeoutError, OSError):
             if attempt < retries - 1:
                 time.sleep(1.5 * (attempt + 1))
-    return ""
+    return None
 
 
 def fetch_flow(code: str, *, since: str = HISTORY_START, max_pages: int = 120,
-               sleep: float = 0.25) -> list[tuple]:
+               sleep: float = 0.25) -> list[tuple] | None:
     """페이지를 넘기며 ``since`` 까지 수집. 한 페이지는 ~20 거래일.
+
+    ``None`` = 어느 페이지든 통신 실패(일시 장애일 수 있다 — 마커를 찍지 않고 다음 회차에 다시),
+    ``[]`` = 응답은 왔는데 자료가 없다. 중간 페이지 실패도 ``None`` 이다 — 앞 페이지만 적재하면
+    그 코드는 supply_demand 행이 생겨 :func:`_targets` 에서 영영 빠지므로 반쪽 이력으로 굳는다.
 
     멈추는 조건 두 가지: 페이지가 비었거나(더 과거 데이터 없음), 그 페이지의 가장
     오래된 날짜가 ``since`` 보다 이르다(구간 끝). ``max_pages`` 는 안전장치다 —
@@ -114,6 +122,8 @@ def fetch_flow(code: str, *, since: str = HISTORY_START, max_pages: int = 120,
     rows: list[tuple] = []
     for page in range(1, max_pages + 1):
         html = fetch_page(code, page)
+        if html is None:
+            return None
         if not html:
             break
         page_rows = parse_flow(html, code, since=since)
@@ -185,6 +195,10 @@ def main() -> int:
     ap.add_argument("--since", default=HISTORY_START, help="이 날짜 이후만 (YYYY-MM-DD)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument(
+        "--accept-empty", action="store_true",
+        help="대상 전부가 자료 없음이어도 실패로 보지 않고 없음 마커를 찍는다(수동 확인 뒤)",
+    )
+    ap.add_argument(
         "--refetch", action="store_true",
         help="naver_sd_checked 로 제외된 코드까지 다시 조회",
     )
@@ -199,12 +213,14 @@ def main() -> int:
     print(f"🔌 {mask_dsn(args.db)} | 대상 {len(codes)}종목 | since={args.since}"
           f"{' | DRY-RUN' if args.dry_run else ''}", flush=True)
 
-    found = empty = written = 0
+    found = empty = failed = written = 0
     exhausted: list[str] = []
     t0 = time.time()
     for i, code in enumerate(codes, 1):
         rows = fetch_flow(code, since=args.since, sleep=args.sleep)
-        if not rows:
+        if rows is None:
+            failed += 1                       # 통신 실패 — 마커 없이 다음 회차에 다시
+        elif not rows:
             empty += 1
             exhausted.append(code)
         else:
@@ -214,15 +230,26 @@ def main() -> int:
         if i % 25 == 0 or i == len(codes):
             el = time.time() - t0
             rate = i / el if el else 0
-            print(f"  [{i}/{len(codes)}] 확보={found} 없음={empty} 기록={written}행 "
+            print(f"  [{i}/{len(codes)}] 확보={found} 없음={empty} 실패={failed} 기록={written}행 "
                   f"| {rate:.1f}종목/s ETA {(len(codes)-i)/rate/60 if rate else 0:.1f}분",
                   flush=True)
 
-    if not args.dry_run:
+    # 대상이 있었는데 하나도 못 얻었으면 원천이 죽었거나 레이아웃이 바뀐 것으로 본다(CLAUDE.md §5) —
+    # 2026-08-15 첫 실행은 254/254 확보였고, 10-24~11-21 은 6종목 전부 "없음" 이었다. 그때 "없음" 을
+    # 영구 마커로 찍으면 원천이 돌아와도 그 코드는 다시 안 본다. 그래서 이 경우엔 마커를 찍지 않는다.
+    # 진짜로 자료가 없는 종목만 남은 주라는 게 확인되면 --accept-empty 로 한 번 표시하고 넘긴다.
+    all_missed = bool(codes) and found == 0 and not args.accept_empty
+    marked = 0
+    if not args.dry_run and not all_missed:
         _mark_checked(con, exhausted, time.strftime("%Y-%m-%d"))
+        marked = len(exhausted)
     con.close()
-    print(f"DONE targets={len(codes)} 확보={found} 없음={empty} 기록={written} "
-          f"완료표시={len(exhausted) if not args.dry_run else 0}")
+    print(f"DONE targets={len(codes)} 확보={found} 없음={empty} 실패={failed} 기록={written} "
+          f"완료표시={marked}", flush=True)
+    if all_missed:
+        print(f"❌ 대상 {len(codes)}종목 전부 자료 없음/실패 — frgn.naver 응답이 바뀌었거나 사라졌다"
+              "(CLAUDE.md §5). 마커는 찍지 않았다. 진짜 자료 없음이면 --accept-empty", flush=True)
+        return 1
     return 0
 
 

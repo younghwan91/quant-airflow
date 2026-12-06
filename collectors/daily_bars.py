@@ -27,7 +27,7 @@ from typing import Any
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner
+from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
 from .storage import (
     days_ago,
     fetchall,
@@ -338,7 +338,7 @@ def main() -> int:
         f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
         f"fail={stats['failed']} rows={stats['rows']:,} events={stats['events']:,}"
     )
-    return 0
+    return sweep_exit_code(stats)
 
 
 if __name__ == "__main__":

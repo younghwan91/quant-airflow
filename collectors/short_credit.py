@@ -27,7 +27,7 @@ from typing import Any
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner
+from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
 from .storage import (
     date_days_ago,
     days_ago,
@@ -248,7 +248,7 @@ def main() -> int:
         f"fail={stats['failed']} | 공매도 {stats['ss_rows']:,}행 "
         f"신용 {stats['cb_rows']:,}행"
     )
-    return 0
+    return sweep_exit_code(stats)
 
 
 if __name__ == "__main__":

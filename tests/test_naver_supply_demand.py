@@ -102,3 +102,88 @@ def test_existing_kiwoom_rows_are_never_overwritten(tmp_path):
     assert rows["2020-01-03"][1] == "naver"
     assert rows["2020-01-03"][2] is None, "네이버 행의 individual 은 NULL 이어야 한다"
     con.close()
+
+
+# ------------------------------------------- 통신 실패 ≠ 자료 없음 (감사 H-04)
+
+
+def test_fetch_flow_returns_none_on_transport_failure(monkeypatch):
+    """재시도 끝에 통신이 실패하면 None — "자료 없음"([])과 구분해야 마커를 안 찍는다."""
+    from collectors import naver_supply_demand as nsd
+
+    monkeypatch.setattr(nsd, "fetch_page", lambda code, page: None)
+    assert nsd.fetch_flow("005930", sleep=0) is None
+
+
+def test_fetch_flow_returns_none_when_a_later_page_fails(monkeypatch):
+    """중간 페이지 실패에 앞 페이지만 적재하면 그 코드는 대상에서 빠져 반쪽 이력으로 굳는다."""
+    from collectors import naver_supply_demand as nsd
+
+    pages = {1: ROW.replace("2026.08.12", "2026.08.13")}   # 1쪽 정상, 2쪽 통신 실패
+    monkeypatch.setattr(nsd, "fetch_page", lambda code, page: pages.get(page))
+    assert nsd.fetch_flow("005930", since="2016-09-09", sleep=0) is None
+
+
+def test_fetch_flow_empty_body_is_no_data(monkeypatch):
+    from collectors import naver_supply_demand as nsd
+
+    monkeypatch.setattr(nsd, "fetch_page", lambda code, page: "")
+    assert nsd.fetch_flow("005930", sleep=0) == []
+
+
+def test_fetch_page_returns_none_after_retries(monkeypatch):
+    import urllib.error
+
+    from collectors import naver_supply_demand as nsd
+
+    def _fail(*a, **k):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(nsd.urllib.request, "urlopen", _fail)
+    monkeypatch.setattr(nsd.time, "sleep", lambda s: None)
+    assert nsd.fetch_page("005930", 1) is None
+
+
+def _run_main(monkeypatch, tmp_path, results, *extra):
+    """fetch_flow 결과(code → rows/[]/None)를 정해 main() 을 돌린다. (종료코드, 마커 코드들)."""
+    from collectors import naver_supply_demand as nsd
+    from collectors.storage import CHECKED_NAVER_FLOW, connect
+
+    db = tmp_path / "t.db"
+    connect(db).close()
+    monkeypatch.setattr(nsd, "_targets", lambda con, refetch=False: list(results))
+    monkeypatch.setattr(nsd, "fetch_flow", lambda code, since, sleep: results[code])
+    monkeypatch.setattr("sys.argv", ["naver_supply_demand", "--db", str(db), *extra])
+    rc = nsd.main()
+    con = connect(db)
+    marked = {r[0] for r in con.execute(
+        "SELECT code FROM backfill_markers WHERE source=?", (CHECKED_NAVER_FLOW,)).fetchall()}
+    con.close()
+    return rc, marked
+
+
+_GOOD = [("A", "2020-01-02", 100, 10, 1, 2, "naver")]
+
+
+def test_main_fails_and_marks_nothing_when_every_target_misses(monkeypatch, tmp_path):
+    """10-24~11-21 실측: 대상 6종목 전부 "없음" — 원천 사망을 영구 마커로 굳히면 안 된다."""
+    rc, marked = _run_main(monkeypatch, tmp_path, {"A": [], "B": None})
+    assert rc == 1
+    assert marked == set()
+
+
+def test_main_marks_only_genuine_empties_when_source_is_alive(monkeypatch, tmp_path):
+    rc, marked = _run_main(monkeypatch, tmp_path, {"A": _GOOD, "B": [], "C": None})
+    assert rc == 0
+    assert marked == {"B"}            # C(통신 실패)는 다음 회차에 다시
+
+
+def test_main_accept_empty_marks_and_passes(monkeypatch, tmp_path):
+    rc, marked = _run_main(monkeypatch, tmp_path, {"A": [], "B": []}, "--accept-empty")
+    assert rc == 0
+    assert marked == {"A", "B"}
+
+
+def test_main_with_no_targets_is_ok(monkeypatch, tmp_path):
+    rc, marked = _run_main(monkeypatch, tmp_path, {})
+    assert rc == 0 and marked == set()

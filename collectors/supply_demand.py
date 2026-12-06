@@ -37,7 +37,7 @@ from typing import Any
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner
+from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
 from .storage import (
     INVESTOR_COLUMNS,
     days_ago,
@@ -66,7 +66,13 @@ def fetch_stock_list(api: KiwoomAPI, markets: list[str]) -> list[dict]:
     out: list[dict] = []
     for market in markets:
         resp = api.stock_info.stock_info_list(mrkt_tp=MARKETS[market])
-        for row in resp.get("list", []):
+        rows = resp.get("list") or []
+        if not rows:
+            # return_code=0 인데 빈 목록이면 유니버스가 [] 이고, 스윕은 시도 0건으로 "성공" 했다
+            # (감사 H-02, CLAUDE.md §5 — daily_krx_shares rows=0 22회와 같은 부류). 시장별로 본다 —
+            # 한 시장만 비어도 유니버스 절반이 조용히 빠진다.
+            raise RuntimeError(f"ka10099 종목 목록 0건 (market={market}) — 빈 응답을 성공으로 넘기지 않는다")
+        for row in rows:
             out.append(
                 {
                     "code": row.get("code", "").strip(),
@@ -325,7 +331,7 @@ def main() -> int:
         f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
         f"fail={stats['failed']} rows={stats['rows']:,}"
     )
-    return 0
+    return sweep_exit_code(stats)
 
 
 if __name__ == "__main__":
