@@ -53,13 +53,13 @@ def yoy_growth(netinc, prior) -> float | None
 def collect_keys() -> list[str]
 async def collect_all_financials_batched(scrapers, keys, corp_map, periods, *, sleep=0.25,
     batch_size=100, done_periods=None, refetch=None, today=None, knowledge_date="today",
-    failures=None) -> list[tuple]            # (code, period, avail, kd, ni, nip, rev, revp, oi, oip)
+    failures=None, filed_dates=None) -> list[tuple]   # (code, period, avail, kd, ni, nip, rev, revp, oi, oip)
 def main() -> int
 ```
 
 비공개: `_available_date`, `_statement_to_tuple`, `_has_figures`, `_load_corp_map_with_rotation`, `_fetch_with_rotation`,
 `_fetch_multi_with_rotation`, `_REPORT_KIND_QUARTERS`·`_CORRECTED_REPORT_RE`·`_corrected_period`, `_corrected_filings`,
-`_write_row_csv`, `_write_row_db`, `_known_bad`, `_recent_quarters`, `_universe_query`, `_period_placeholders`, `_run`.
+`_write_row_csv`, `_write_row_db`, `_known_bad`, `_filed_dates`, `_recent_quarters`, `_universe_query`, `_period_placeholders`, `_run`.
 
 ## 3. 데이터 흐름 명세
 
@@ -71,6 +71,7 @@ main ─ 인자 검증 ─ collect_keys() ─ connect(--db) ─ universe_query �
 _run ─ scrapers = {key: DartScraper(key)}
      ├ done_periods = SELECT DISTINCT code, period FROM earnings WHERE period IN (...)   (--db-table)
      │                ∪ _known_bad(con, periods)
+     ├ filed_dates = SELECT code, period, rcept_dt FROM earnings_disclosures WHERE kind='periodic'   (--db-table + avail)
      ├ refetch = _corrected_filings(list.json, pblntf_ty=A, 최근 N일)   (--corrections-days)
      │  done_periods -= refetch
      ├ corp = _load_corp_map_with_rotation (corpCode.xml, 빈 매핑 = 예외)
@@ -114,7 +115,7 @@ Airflow 쪽은 `airflow-init` 이 `_3` 까지만 Variable 을 시딩한다(ARCHI
 | `code` | 6자리 종목코드 |
 | `period` | `YYYYQn` |
 | `avail_date` | `YYYYMMDD` 문자열(Postgres `DATE` 로 캐스팅) |
-| `knowledge_date` | multi-batch: `--knowledge-date avail` 이면 `avail`, 아니면 `today`. per-company: 항상 `today`(§6 N-1) |
+| `knowledge_date` | multi-batch: `--knowledge-date avail` 이면 `max(avail, earnings_disclosures periodic 접수일)`(접수일 행이 없으면 `avail`, M-01), 아니면 `today`. per-company: 항상 `today`(§6 N-1) |
 | `netinc`·`netinc_prior`·`revenue`·`revenue_prior`·`op_income`·`op_income_prior` | `DOUBLE PRECISION`, NULL 허용 |
 
 적재는 `storage.upsert_earnings`: 이번 레코드의 분기들에 대해 `(code, period)` 마다 최신 `knowledge_date` 행의 6개 값을 읽고
@@ -218,7 +219,7 @@ multi-batch: `corp_universe` = `corp` ∩ `codes`(루프 안에서 `set(codes)` 
 ## 5. 불변식·규약
 
 - **point-in-time**: 일간 수집은 `knowledge_date = today`, 과거 백필은 `avail`. 값이 바뀐 재조회만 새 버전.
-  정정 재조회는 `today` 전용(`main` 이 avail 과의 조합을 막는다). 단 백필(avail)이 **늦게 낸 실적**에 법정 마감일을 찍는 문제는 M-01.
+  정정 재조회는 `today` 전용(`main` 이 avail 과의 조합을 막는다). 백필(avail)은 `_filed_dates` 로 읽은 정기보고서 접수일을 하한으로 써서 **늦게 낸 실적**에 법정 마감일을 찍지 않는다(M-01 해결). 접수일 행이 없는 분기(2019 이전·`[첨부추가]` 누락분)는 여전히 `avail`.
 - **멱등성**: `upsert_earnings` 가 같은 값이면 쓰지 않으므로 같은 날 재실행은 무해. 다른 날 재실행은 `done_periods` 로 건너뛴다.
 - **재개**: 이미 있는 `(code, period)` 는 다시 묻지 않는다 → 일한도로 끊긴 백필은 다음 실행이 이어 받는다.
 - **DART 일한도**: 키당 20,000. multi-batch 는 전 종목 한 분기 ≈ 27콜. `dart_filing_dates`(`--max-calls 400`)·`news_dart` 와 같은 키를 나눠 쓴다.
@@ -228,7 +229,7 @@ multi-batch: `corp_universe` = `corp` ∩ `codes`(루프 안에서 `set(codes)` 
 
 | ID | 등급 | 심볼 | 내용 |
 |---|---|---|---|
-| M-01 | Medium | `collect_all_financials_batched` `kd = avail if …` | AUDIT 확인. `earnings_backfill`(avail) 이 아직 없는 (종목, 분기)를 먼저 넣으면 **실제 접수가 마감 뒤였던** 실적에도 `knowledge_date = avail`(법정 마감 근사)이 찍힌다 → as-of 조회에서 공시 전에 보인다(lookahead). 그 뒤 `daily_earnings` 는 `done_periods` 라 건너뛴다. 제때 낸 실적은 `avail ≥ 실제 접수일` 이라 보수적이다. 처방은 AUDIT 대로 `earnings_disclosures` periodic `rcept_dt` 를 `max(avail, filed)` 로. |
+| M-01 | Medium | `collect_all_financials_batched` `kd = avail if …` | **해결(#56)** — `_run` 이 `_filed_dates`(earnings_disclosures periodic `rcept_dt`)를 한 번 읽어 `kd = max(avail, filed)`. 기존 행은 그대로(정정·legacy 이전은 §1 별도 승인). 이전 서술: `earnings_backfill`(avail) 이 아직 없는 (종목, 분기)를 먼저 넣으면 **실제 접수가 마감 뒤였던** 실적에도 `knowledge_date = avail`(법정 마감 근사)이 찍힌다 → as-of 조회에서 공시 전에 보인다(lookahead). 그 뒤 `daily_earnings` 는 `done_periods` 라 건너뛴다. 제때 낸 실적은 `avail ≥ 실제 접수일` 이라 보수적이다. 처방은 AUDIT 대로 `earnings_disclosures` periodic `rcept_dt` 를 `max(avail, filed)` 로. |
 | L-08 | Low | `_run` `corp_universe` | AUDIT 확인. 딕셔너리 컴프리헨션 안에서 `set(codes)` 를 원소마다 새로 만든다(corp 매핑 원소 수 × codes 길이). |
 | §4 표 | Info | 모듈 docstring, `_load_corp_map_with_rotation`·`_fetch_with_rotation` docstring | AUDIT 확인. 지워진 `collectors/dart.py`(`rotate_on_quota*`)를 아직 인용한다. |
 | C-01 관련 | Info | `main` `today`, `_recent_quarters` | naive `datetime.now()` — 컨테이너 UTC. 16:00·10:00 KST 실행이라 UTC 날짜가 같아 지금은 안전(AUDIT C-01 의 "우연히 안전" 목록). 수동 실행을 09:00 KST 전에 하면 `today`·정정 창·가용일 판정이 하루 이르다. |
