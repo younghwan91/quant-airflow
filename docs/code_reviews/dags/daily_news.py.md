@@ -92,5 +92,4 @@ python -m collectors.news_judge --db <timescale_dsn()>
 - CI "DAG 파싱": 문법만.
 - `tests/test_news_toss.py`, `tests/test_news_dart.py`, `tests/test_news_judge.py`: 각 수집기·판정기 단위.
 - `tests/test_toss_news_monitor.py`: 헬스체크의 토스 신선도 점검.
-- 공백: `judge_news` 의 `trigger_rule="all_done"` 을 고정하는 테스트가 없다 — 짝 DAG `premarket_news_judgment` 에서 같은 줄이 빠진 것이 바로
-  그 공백에서 생겼다(신규 N-01, 그쪽 리뷰). `test_daily_finalize_check_task_shape` 와 같은 AST 고정 테스트로 두 DAG 를 함께 묶을 수 있다.
+- `tests/test_dag_trigger_rules.py`: `judge_news` 의 `trigger_rule="all_done"` 을 짝 DAG `premarket_news_judgment` 와 함께 AST 로 고정한다(그쪽 N-01, #53).
