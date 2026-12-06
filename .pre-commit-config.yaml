@@ -1,0 +1,21 @@
+# 전역 pre-commit 훅(~/.config/git/hooks/pre-commit)이 이 파일이 있으면 커밋마다
+# `uvx pre-commit run --hook-stage pre-commit` 을 돌린다. 그래서 **빠른 검사만** 둔다 —
+# mypy·pytest 처럼 무거운 건 여기 넣지 않는다(CI 의 몫). 자동 수정 훅도 두지 않는다:
+# 커밋 도중 파일이 바뀌면 커밋이 실패하고, end-of-file-fixer·trailing-whitespace 는
+# 기존 문서를 대량으로 고쳐 쓴다.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # CI 의 `ruff==0.14.0` 핀과 같이 올린다. 룰셋은 pyproject 의 [tool.ruff.lint].
+    rev: v0.14.0
+    hooks:
+      - id: ruff
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        # docs/ 의 hero PNG 가 ~200KB — 수집 데이터 덤프 같은 큰 파일만 막는다.
+        args: ["--maxkb=1000"]

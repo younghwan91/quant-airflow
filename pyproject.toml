@@ -1,6 +1,8 @@
 # 이 레포는 배포되는 패키지가 아니다 — Airflow 컨테이너가 collectors/ 를 마운트해
 # `python -m collectors.X` 로 실행한다(런타임 의존은 docker/requirements.txt).
-# 이 파일은 **도구 설정 전용**이다: ruff 룰셋과 pytest 경로.
+# 이 파일은 **도구 설정 전용**이다: ruff 룰셋, pytest 경로, mypy 설정.
+# 커버리지(pytest-cov)는 CI 명령줄에만 둔다 — addopts 에 넣으면 pytest-cov 가 없는
+# 로컬 venv 에서 pytest 가 인자 오류로 죽는다.
 
 [tool.ruff.lint]
 # 룰셋을 명시한다 — ruff 기본 선택은 릴리스마다 넓어지므로, 그대로 두면 코드를
@@ -12,3 +14,14 @@ select = ["E4", "E7", "E9", "F"]
 testpaths = ["tests"]
 # 레포 루트를 sys.path 에 — 테스트가 `from collectors...` 로 import 한다.
 pythonpath = ["."]
+
+[tool.mypy]
+# CI 에서 비차단(continue-on-error)으로 돈다 — ci.yml 의 "타입 검사" 스텝 주석 참고.
+# 컨테이너 런타임(apache/airflow:2.10.5-python3.11)에 맞춘다.
+python_version = "3.11"
+# dags/ 는 패키지가 아니다 — `from _common import ...` 는 dags/_common.py 가
+# 최상위 모듈 `_common` 으로 잡혀서 풀린다. scripts/ 의 .py 도 최상위 모듈.
+files = ["collectors", "dags", "scripts"]
+# Airflow 는 CI 에 없고, pandas·requests 등은 스텁이 없다 — import 를 Any 로 둔다.
+ignore_missing_imports = true
+warn_unused_configs = true

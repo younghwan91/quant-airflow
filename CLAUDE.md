@@ -87,13 +87,16 @@ kr_quant(TimescaleDB) 수집·운영 레포. 다른 레포(swing-it·scalp-it·d
   재시도로 안 낫는다 — 원인을 고친다.
 
 ## 6. 개발
-런타임 의존은 `docker/requirements.txt`, `pyproject.toml` 은 ruff·pytest 설정 전용. 워크트리엔 `.venv` 가 없으니 운영 체크아웃 것을 쓴다:
+런타임 의존은 `docker/requirements.txt`, `pyproject.toml` 은 ruff·pytest·mypy 설정 전용. 워크트리엔 `.venv` 가 없으니 운영 체크아웃 것을 쓴다:
 ```bash
 V=~/git/quant-airflow/.venv/bin
 $V/ruff check collectors/ dags/ tests/ scripts/   # ruff 0.14.0 핀 — CI 와 한 쌍
 $V/python -m pytest -q
 ```
 - CI(푸시 때 pre-push 가 로컬에서도 돌림)는 추가로 DAG AST 파싱·시크릿 스캔·커밋 신원 가드를 돈다.
+  mypy(`mypy==1.18.2` 핀, 설정 `[tool.mypy]`)는 **비차단**(`continue-on-error`) — 오류를 0 으로 만든 뒤 차단으로 올린다.
+  pytest 는 CI 에서 `--cov=collectors` 커버리지를 보고만 한다(문턱 없음).
+- `.pre-commit-config.yaml`(ruff·YAML/TOML·충돌 표식·큰 파일)은 전역 pre-commit 훅이 커밋마다 돌린다 — 빠른 검사만 둔다.
 - 개인 비영리 연구다(회사 파이프라인 아님, 2026-07-17 사용자 확인). 넘지 않는 선: 수집 데이터를 레포·공개 위치에 올리기,
   수집 데이터를 다시 공급하는 공개 API 띄우기, 로그인이 필요한 소스 긁기. 상업화(펀드·판매)하면 이 전제가 사라진다.
 - 공개 레포다 — 키 모양 문자열·수집 데이터를 커밋하지 않는다. 스캐너(32자 hex·`api_key=` 16자+·DSN 비번 6자+)에 걸리는 테스트 가짜 시크릿은 그 줄에 `allowlist-secret`.
