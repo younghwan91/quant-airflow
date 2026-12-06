@@ -1,6 +1,6 @@
 # AUDIT_MASTER — 전수 정적 감사 (2026-12-06)
 
-[← README](README.md) · [아키텍처](ARCHITECTURE.md)
+[← README](README.md) · [아키텍처](ARCHITECTURE.md) · [로드맵 — 남은 항목 우선순위](ROADMAP.md)
 
 정적 감사 결과다. 코드를 실행하지 않았다(테스트·린터·인터프리터 실행 금지 조건). 버그·보안 감사와 성능·데드코드 분석을
 나눠 돌리고, 통합할 때 각 주장을 해당 줄에서 다시 읽어 확인했다. 표기:

@@ -104,6 +104,7 @@ Airflow(LocalExecutor) DAG 23개 가운데 21개가 스케줄로 동작합니다
 | [`docs/sharadar.md`](docs/sharadar.md) | 미국(Sharadar) 파이프라인 설계(중단 상태) |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 데이터 흐름, DAG 시간표(KST), 모듈 호출 관계, 외부 API·DB·경로·환경변수 명세 |
 | [`AUDIT_MASTER.md`](AUDIT_MASTER.md) | 2026-12-06 정적 감사 — 등급별 이슈와 수정 diff, 패치 로드맵 |
+| [`ROADMAP.md`](ROADMAP.md) | 남은 감사 항목 우선순위(P1~P3), 운영 결정 대기, 아키텍처 확장 방향 |
 | [`docs/code_reviews/`](docs/code_reviews/README.md) | 소스 파일별 심층 코드 리뷰·데이터 흐름 명세(69개) |
 
 ## 기여 및 이슈
