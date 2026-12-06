@@ -6,7 +6,16 @@ import datetime as dt
 
 import pytest
 
-from collectors.dart_filing_dates import Lister, QuotaExhausted, classify, collect, earliest, quarter_before
+from collectors.dart_filing_dates import (
+    WINDOW_CHUNK_DAYS,
+    Lister,
+    QuotaExhausted,
+    classify,
+    collect,
+    collect_window,
+    earliest,
+    quarter_before,
+)
 from collectors.storage import (
     CHECKED_DART_FILING_DATES,
     checked_codes,
@@ -105,7 +114,7 @@ class _FakeDart:
         self.calls.append(params)
         if params["crtfc_key"] == "dead":
             return _Resp({"status": "020", "message": "한도"})
-        got = self.pages.get((params["corp_code"], params["pblntf_ty"]))
+        got = self.pages.get((params.get("corp_code"), params["pblntf_ty"]))
         if not got:
             return _Resp({"status": "013", "message": "없음"})
         return _Resp({"status": "000", "total_page": len(got), "list": got[params["page_no"] - 1]})
@@ -158,3 +167,63 @@ def test_all_keys_exhausted_raises_quota():
     lister = _lister(_FakeDart({}), keys=("dead",))
     with pytest.raises(QuotaExhausted):
         lister.filings("C1", D(2019, 1, 1), D(2026, 10, 12))
+
+
+def _w(day: str, code: str, name: str, no: str) -> dict:
+    return {"rcept_dt": day, "report_nm": name, "rcept_no": no, "stock_code": code}
+
+
+def test_window_ignores_markers_and_keeps_earliest_per_code(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _earnings(con, "005930", "000660")
+    # 백필 마커가 있어도 창 모드는 본다 — 매일 도는 정기 수집이 마커에 막히던 게 이 모드의 이유다
+    from collectors.storage import mark_checked
+    mark_checked(con, CHECKED_DART_FILING_DATES, ["005930", "000660"], "2026-10-12")
+    fake = _FakeDart({
+        (None, "I"): [[_w("20261030", "005930", "연결재무제표기준영업(잠정)실적(공정공시)", "20261030800002"),
+                       _w("20261031", "999999", "영업(잠정)실적(공정공시)", "20261031800009")],     # earnings 밖
+                      [_w("20261008", "005930", "연결재무제표기준영업(잠정)실적(공정공시)", "20261008800001")]],
+        (None, "A"): [[_w("20261116", "000660", "[첨부추가]분기보고서 (2026.09)", "20261116000003"),
+                       _w("20261116", "", "분기보고서 (2026.09)", "20261116000004"),               # 비상장
+                       _w("20261120", "000660", "[기재정정]분기보고서 (2026.09)", "20261120000005")]],
+    })
+    stats = collect_window(con, _lister(fake), since=D(2026, 10, 6), until=D(2026, 12, 6))
+    rows = con.execute("SELECT code, period, kind, rcept_dt, rcept_no FROM earnings_disclosures ORDER BY 1,2,3").fetchall()
+    assert [tuple(r) for r in rows] == [
+        ("000660", "2026Q3", "periodic", "2026-11-16", "20261116000003"),
+        ("005930", "2026Q3", "prelim", "2026-10-08", "20261008800001"),
+    ]
+    assert stats["rows"] == 2 and stats["codes"] == 2 and stats["listed"] == 6
+    assert all("corp_code" not in c for c in fake.calls)
+    # 다시 돌려도 그대로(멱등)
+    again = collect_window(con, _lister(fake), since=D(2026, 10, 6), until=D(2026, 12, 6))
+    assert again["rows"] == 0
+
+
+def test_window_chunks_long_ranges_under_dart_three_month_limit():
+    fake = _FakeDart({(None, "A"): [[_w("20260814", "005930", "반기보고서 (2026.06)", "1")]]})
+    lister = _lister(fake)
+    lister.window(D(2026, 7, 1), D(2026, 12, 6), types=("A",))
+    spans = [(dt.datetime.strptime(c["bgn_de"], "%Y%m%d").date(), dt.datetime.strptime(c["end_de"], "%Y%m%d").date())
+             for c in fake.calls]
+    assert spans[0][0] == D(2026, 7, 1) and spans[-1][1] == D(2026, 12, 6)
+    assert all((b - a).days < WINDOW_CHUNK_DAYS for a, b in spans)
+    assert all(spans[i + 1][0] == spans[i][1] + dt.timedelta(days=1) for i in range(len(spans) - 1))
+
+
+def test_window_empty_listing_is_failure(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _earnings(con, "005930")
+    with pytest.raises(RuntimeError, match="하나도"):
+        collect_window(con, _lister(_FakeDart({})), since=D(2026, 11, 23), until=D(2026, 12, 6))
+
+
+def test_window_quota_stop_writes_nothing(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _earnings(con, "005930")
+    # 첫 페이지(최신 — 말일 확정치)만 받고 멈추면 늦은 날짜를 넣게 된다 → 아무것도 안 쓴다
+    fake = _FakeDart({(None, "I"): [[_w("20261030", "005930", "영업(잠정)실적(공정공시)", "2")],
+                                    [_w("20261008", "005930", "영업(잠정)실적(공정공시)", "1")]]})
+    with pytest.raises(QuotaExhausted):
+        collect_window(con, _lister(fake, max_calls=1), since=D(2026, 10, 6), until=D(2026, 12, 6), types=("I",))
+    assert con.execute("SELECT COUNT(*) FROM earnings_disclosures").fetchone()[0] == 0
