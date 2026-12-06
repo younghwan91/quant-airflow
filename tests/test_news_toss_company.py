@@ -137,6 +137,26 @@ def test_fetcher_stops_at_old_page_and_reports_page_cap_on_400():
     assert status == "page_cap" and [r["id"] for r in rows] == ["c"]
 
 
+class _Blocked(_Resp):
+    """2026-10-30~ 토스가 세션 없는 요청 전부에 주는 400(2026-12-06 재확인)."""
+
+    def __init__(self) -> None:
+        super().__init__(400)
+
+    def json(self) -> dict:
+        return {"error": {"statusCode": 400, "code": "invalid-client-state", "message": None}}
+
+
+def test_fetcher_blocked_400_raises_even_after_first_page_not_page_cap():
+    since = _t("2026-10-07T00:00:00")
+    f, _ = _fetcher({("AAA", 1): _Blocked(),
+                     ("BBB", 1): _Resp(200, [_raw("c", "2026-10-08T09:00:00")]), ("BBB", 2): _Blocked()})
+    with pytest.raises(m.TossBlockedError):
+        f.code("AAA", since)
+    with pytest.raises(m.TossBlockedError):   # 2페이지 400 이라도 차단이면 page_cap 으로 뭉개지 않는다
+        f.code("BBB", since)
+
+
 def test_fetcher_404_first_page_is_an_empty_feed_and_500_raises():
     since = _t("2026-10-07T00:00:00")
     f, _ = _fetcher({("AAA", 1): _Resp(404), ("BBB", 1): _Resp(500)})
@@ -245,3 +265,15 @@ def test_import_archive_uses_global_earliest_version_and_records_ledger(tmp_path
     ]
     again = m.import_archive(con, arc, ledger)
     assert again["articles_new"] == 0 and again["pairs_new"] == 0
+
+
+def test_collect_stops_at_first_block_records_ledger_and_raises_block(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_bars(con, "2026-10-07", {f"{i:06d}": 100 - i for i in range(1, 9)})
+    fetcher = _FakeFetcher({f"{i:06d}": m.TossBlockedError() for i in range(1, 9)})
+    with pytest.raises(m.TossBlockedError):
+        m.collect(con, since=dt.date(2026, 10, 8), until=dt.date(2026, 10, 8), fetcher=fetcher,
+                  now=lambda: _t("2026-10-08T17:10:00"))
+    assert len(fetcher.calls) == 1                  # 종목마다 같은 답 — 5번 두드리지 않는다
+    ledger = con.execute("SELECT code, status FROM news_company_feed_fetches").fetchall()
+    assert [tuple(r) for r in ledger] == [("000001", "failed")]

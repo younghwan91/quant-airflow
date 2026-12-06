@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from krx_news_client.scrapers.base import make_article_id
-from krx_news_client.scrapers.toss import build_article_url
+from krx_news_client.scrapers.toss import BLOCKED_ERROR_CODE, TossBlockedError, build_article_url
 
 from .storage import (
     fetchall,
@@ -225,6 +225,14 @@ def item_from_raw(raw: dict, code: str, first_seen: dt.datetime) -> dict:
 
 # --- 일일 증분 --------------------------------------------------------------------
 
+def _blocked(r: Any) -> bool:
+    """400 본문이 토스 세션 차단(``invalid-client-state``)인가 — 페이지 한계 400 과 가른다."""
+    try:
+        return ((r.json() or {}).get("error") or {}).get("code") == BLOCKED_ERROR_CODE
+    except (ValueError, AttributeError):
+        return False
+
+
 class Fetcher:
     """요청 간격·차단 의심 가드를 지키는 단일 스레드 페이지 수집기."""
 
@@ -244,6 +252,9 @@ class Fetcher:
             self._sleep(wait)
         self._last = self._clock()
         r = self._get(URL.format(code=code), params={"number": number, "size": PAGE_SIZE})
+        if r.status_code == 400 and _blocked(r):
+            # 2026-10-30~ 세션 없는 요청 전부 거절 — 종목마다 같은 답이라 다음 종목으로 넘기지 않는다.
+            raise TossBlockedError(r)
         if r.status_code != 200:
             return r.status_code, []
         result = (r.json() or {}).get("result") or {}
@@ -287,10 +298,18 @@ def collect(con: Any, *, since: dt.date | None = None, until: dt.date | None = N
     fetch_rows: list[tuple] = []
     failed: list[str] = []
     streak = 0
+    blocked: TossBlockedError | None = None
     for i, code in enumerate(codes, 1):
         try:
             status, raw = fetcher.code(code, since_at)
             streak = 0
+        except TossBlockedError as exc:
+            print(f"⛔ {code}: 토스 세션 차단(400 {BLOCKED_ERROR_CODE}) — 여기서 멈춘다", flush=True)
+            failed.append(code)
+            fetch_rows.append((code, run_started.isoformat(), since.isoformat(), "failed", None, 0,
+                               now().isoformat(), SOURCE_FEED))
+            blocked = exc
+            break
         except Exception as exc:  # noqa: BLE001 — 종목 하나의 실패는 원장에 남기고 계속
             print(f"⚠️ {code}: {exc}", flush=True)
             failed.append(code)
@@ -314,6 +333,8 @@ def collect(con: Any, *, since: dt.date | None = None, until: dt.date | None = N
     upsert_news_company_feed_fetches(con, fetch_rows)
     stats.update(codes=len(codes), fetched_codes=len(fetch_rows) - len(failed), failed=len(failed))
     print(f"✅ 토스 종목별 뉴스: {stats}", flush=True)
+    if blocked is not None:
+        raise blocked
     if len(fetch_rows) < len(codes):
         raise RuntimeError(f"{len(codes) - len(fetch_rows)}개 종목을 시도하지 못했다(연속 실패로 중단)")
     if failed:
