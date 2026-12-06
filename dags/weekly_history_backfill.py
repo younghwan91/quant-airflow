@@ -61,12 +61,16 @@ def weekly_history_backfill() -> None:
 
     @task(**DEFAULT_TASK_KW)
     def backfill_sector() -> None:
-        """업종지수 전 이력(``--days 0``)을 다시 받는다."""
+        """얕은 업종만 전 이력(``--days 0``)을 받는다(``--resume-depth 540``)."""
         # --days 0: 키움 지수 TR이 주는 전체 히스토리(~600거래일)를 upsert.
         # 평일 daily_collection은 --days 10 증분만 받으므로 여기서 깊이를 채운다.
+        #
+        # --resume-depth 540(달력일): 이미 깊은 업종은 건너뛴다(AUDIT M-06). 없을 때는
+        # 매주 65업종 × ~600행을 다시 써 ~97% 가 압축 청크 해제→재압축이었다(§3).
+        # 540 의 실측 근거는 collectors/sector_index.py SECTOR_RESUME_DEPTH_DAYS.
         run_collector([
             sys.executable, "-m", "collectors.sector_index",
-            "--prod", "--days", "0", "--db", timescale_dsn(),
+            "--prod", "--days", "0", "--resume-depth", "540", "--db", timescale_dsn(),
         ], env=kiwoom_env())
 
     @task(**DEFAULT_TASK_KW)

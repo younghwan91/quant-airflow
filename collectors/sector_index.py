@@ -2,8 +2,9 @@
 
 Source: ``ka20003`` (전업종지수요청) for the industry code+name list, then
 ``ka20006`` (업종일봉차트요청) per industry for historical daily bars. Only
-~65 industries total (31 KOSPI + 34 KOSDAQ), so a full sweep is fast — no
-resume/backfill machinery needed like the per-stock collectors.
+~65 industries total (31 KOSPI + 34 KOSDAQ), so a full sweep is fast — the only
+skip machinery is ``--resume-depth`` (weekly backfill: skip sectors already deep,
+so it does not rewrite compressed chunks every week — AUDIT M-06).
 
 CLI:
     kq-collect-sector --prod              # 실서버, 업종지수 일봉 전체 수집
@@ -23,13 +24,29 @@ from kiwoom_client.base import KiwoomAPIError
 from .config import make_api, mask_dsn
 from .kiwoom_cli import sweep_exit_code
 from .settings import LIMITS
-from .storage import connect, days_ago, default_db_path, to_int, upsert_sector_index
+from .storage import connect, days_ago, default_db_path, fetchall, to_int, upsert_sector_index
 
 # ka20006 response: list key for daily bars.
 _CHART_KEY = "inds_dt_pole_qry"
 
 # ka20003 scopes that together cover every industry code Kiwoom exposes.
 _SCOPES = ("001", "101")  # KOSPI, KOSDAQ
+
+#: 주간 깊이 백필(`weekly_history_backfill`)의 ``--resume-depth`` 값 — **달력일**이다
+#: (`short_credit --resume-depth` 와 같은 규약: ``days_ago(N)`` 이전 행이 있으면 깊이 충분).
+#:
+#: 실측(2026-12-07, 운영 DB 읽기 전용): 65업종, 업종당 행 수 min 484 / 중앙 695 / max 5,160,
+#: 업종별 min(date) 가장 이른 2006-01-02 · 가장 늦은 2024-12-09. 가장 얕은 업종도 오늘-728일까지
+#: 닿아 있다(484행 ≈ 2024-12-09 이후 거래일 수 — 같은 업종으로 보이나 행 수·min(date) 짝은 따로 확인 안 함).
+#: 매주 ``--days 0``(1페이지 ~600봉)을 몇 달 돌았으니, 600봉 미만으로 얕은 업종은 그게 시작일이지
+#: 덜 받은 게 아니다.
+#:
+#: 540 인 이유: (1) 달력 540일(≈370거래일) 기준일 2025-06 은 가장 얕은 업종(2024-12-09)보다
+#: 뒤라 지금 65업종이 전부 건너뛰어진다 — 행 수 기준(540행)이었다면 60/65 만 넘고, 시작일이
+#: 늦은 5업종은 더 깊어질 수 없는데도 영원히 매주 다시 쓰인다(short_credit 의 800 함정과 같다).
+#: (2) ka20006 한 페이지(~600거래일 ≈ 870달력일)보다 얕아서, 1페이지로 받을 수 있는 업종이 기준에
+#: 영원히 못 닿는 일은 없다. 새로 생긴 업종은 시작일이 540일 지날 때까지만 매주 다시 받는다.
+SECTOR_RESUME_DEPTH_DAYS = 540
 
 
 def fetch_sector_list(api: KiwoomAPI) -> list[dict]:
@@ -55,6 +72,23 @@ def fetch_sector_list(api: KiwoomAPI) -> list[dict]:
         for row in rows:
             seen[row["stk_cd"]] = row["stk_nm"]
     return [{"code": code, "name": name} for code, name in seen.items()]
+
+
+def codes_with_history_back_to(con: sqlite3.Connection, depth_cutoff: str) -> set[str]:
+    """업종지수 이력이 이미 ``depth_cutoff`` **이전**까지 닿아 있는 업종코드 집합.
+
+    ``--resume-depth`` 의 스킵 기준(:func:`collectors.short_credit.codes_with_history_back_to`
+    와 같은 모양). "최근 행이 있나"는 매일 수집이 채우므로 깊이를 못 가린다. 집합 한 번 조회.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        depth_cutoff: ``YYYYMMDD`` 깊이 기준일. 이 날짜 이하 행이 있으면 깊이 충분.
+
+    Returns:
+        ``sector_index`` 에 ``depth_cutoff`` 이전 행이 있는 업종코드 집합.
+    """
+    return {r[0] for r in fetchall(
+        con, "SELECT DISTINCT code FROM sector_index WHERE date<=?", (depth_cutoff,))}
 
 
 def _row_to_record(code: str, name: str, row: dict) -> tuple:
@@ -90,6 +124,7 @@ def collect(
     progress_every: int = 10,
     base_dt: str = "",
     until: str = "",
+    resume_depth: int = 0,
 ) -> dict[str, int]:
     """Collect daily index bars for ``sectors`` into the DB. Returns a summary dict.
 
@@ -104,17 +139,24 @@ def collect(
         progress_every: 진행 줄을 찍을 업종 간격.
         base_dt: 첫 페이지 기준일 ``YYYYMMDD``. 비우면 오늘.
         until: ``YYYYMMDD``. 주면 이 날짜까지 페이지를 거슬러 가고 그 이전 행은 버린다.
+        resume_depth: 0 이 아니면 **깊이 기반 스킵** — 이미 ``오늘 - resume_depth일``(달력일)
+            이전까지 이력이 닿은 업종을 건너뛴다. 주간 깊이 백필 전용(:data:`SECTOR_RESUME_DEPTH_DAYS`).
 
     Returns:
-        ``done``·``failed``·``rows`` 카운터. 업종별 예외는 삼키고 ``failed`` 로 센다.
+        ``done``·``skipped``·``failed``·``rows`` 카운터. 업종별 예외는 삼키고 ``failed`` 로 센다.
     """
     start_dt = base_dt or time.strftime("%Y%m%d")
     cutoff = days_ago(days)
-    stats = {"done": 0, "failed": 0, "rows": 0}
+    depth_cutoff = days_ago(resume_depth)
+    deep_codes = codes_with_history_back_to(con, depth_cutoff) if depth_cutoff else set()
+    stats = {"done": 0, "skipped": 0, "failed": 0, "rows": 0}
     started = time.monotonic()
 
     for i, sector in enumerate(sectors, 1):
         code, name = sector["code"], sector["name"]
+        if code in deep_codes:
+            stats["skipped"] += 1
+            continue
         try:
             anchor = start_dt
             for _ in range(60):          # 60쪽 ≈ 140년 — 무한 루프 방지용 상한일 뿐
@@ -167,6 +209,11 @@ def main() -> int:
     parser.add_argument("--base-dt", default="", help="이 날짜(YYYYMMDD)부터 과거로. 기본 오늘")
     parser.add_argument("--until", default="", help="이 날짜(YYYYMMDD)까지 페이지를 거슬러 간다")
     parser.add_argument(
+        "--resume-depth", type=int, default=0,
+        help="이미 최근 N일 이전까지 이력이 닿아 있는 업종은 건너뜀 "
+             f"(주간 깊이 백필용 — 0=끔). 실측 근거로 {SECTOR_RESUME_DEPTH_DAYS} 이 실용값이다.",
+    )
+    parser.add_argument(
         "--rate", type=float, default=LIMITS.kiwoom.rate_per_sec, help="TR당 요청 속도(req/s). 429 방지용 기본값"
     )
     args = parser.parse_args()
@@ -185,11 +232,17 @@ def main() -> int:
     print(f"🔌 {server} | 업종 {len(sectors)}개 | {window}")
     print(f"💾 {mask_dsn(args.db)}\n")
 
-    stats = collect(api, con, sectors, days=args.days, base_dt=args.base_dt, until=args.until)
+    stats = collect(
+        api, con, sectors, days=args.days, base_dt=args.base_dt, until=args.until,
+        resume_depth=args.resume_depth,
+    )
 
     api.close()
     con.close()
-    print(f"\n✅ 완료: done={stats['done']} fail={stats['failed']} rows={stats['rows']:,}")
+    print(
+        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
+        f"fail={stats['failed']} rows={stats['rows']:,}"
+    )
     return sweep_exit_code(stats)
 
 
