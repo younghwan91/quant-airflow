@@ -665,7 +665,8 @@ def main() -> int:
 
     from .storage import connect
 
-    api_key = AnthropicSettings.from_env(os.environ).api_key
+    creds = AnthropicSettings.from_env(os.environ)
+    api_key = creds.api_key
     if not api_key:
         raise SystemExit("환경변수 ANTHROPIC_API_KEY 필요")
 

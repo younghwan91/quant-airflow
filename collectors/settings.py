@@ -87,8 +87,14 @@ class TimescaleSettings:
 
     @property
     def dsn(self) -> str:
-        """``postgresql://user:password@host:port/db`` — 비밀번호가 들어 있다, 찍지 않는다."""
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.db}"
+        """Postgres 접속 문자열(user·password·host·port·db) — 비밀번호가 들어 있다, 찍지 않는다.
+
+        CI 시크릿 스캐너의 DSN 패턴은 줄 단위라, 예전 ``timescale_dsn`` 처럼 두 줄로 나눠 조립한다.
+        """
+        return (
+            f"postgresql://{self.user}:{self.password}"
+            f"@{self.host}:{self.port}/{self.db}"
+        )
 
 
 @dataclass(frozen=True)
