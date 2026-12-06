@@ -104,6 +104,7 @@ See [Why It's Built This Way](docs/guide.en.md#why-its-built-this-way) for desig
 | [`docs/sharadar.md`](docs/sharadar.md) | US (Sharadar) pipeline design (paused) |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Data flow, DAG timetable (KST), module call graph, external API/DB/path/env spec (Korean) |
 | [`AUDIT_MASTER.md`](AUDIT_MASTER.md) | 2026-12-06 static audit: issues by severity, fixes, roadmap (Korean) |
+| [`ROADMAP.md`](ROADMAP.md) | Remaining audit items by priority (P1–P3), pending owner decisions, architecture direction (Korean) |
 | [`docs/code_reviews/`](docs/code_reviews/README.md) | Per-file deep code reviews and data-flow specs (Korean) |
 
 ## Contributing & Issues
