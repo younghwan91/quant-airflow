@@ -75,13 +75,13 @@ df = pd.read_sql(
 
 ## 무엇을 수집하나
 
-Airflow(LocalExecutor) DAG 23개 가운데 21개가 스케줄로 동작합니다. 모든 수집기는 `(code, date)` 기준 멱등 upsert로 동작하며 행마다 `source`(`kiwoom`/`naver`/`krx`/`dart`)를 기록합니다.
+Airflow(LocalExecutor) DAG 23개 가운데 20개가 스케줄로 동작합니다. 모든 수집기는 `(code, date)` 기준 멱등 upsert로 동작하며 행마다 `source`(`kiwoom`/`naver`/`krx`/`dart`)를 기록합니다.
 
 - **일봉·수급·업종지수**: 키움 REST에서 장 마감 후 잠정치를 받고, 다음 날 새벽 `daily_finalize`가 확정치로 덮습니다.
 - **상장폐지 종목 복원**: KRX 폐지 마스터, 네이버 과거 일봉, DART 상장주식수를 3층으로 복원해 생존편향을 막습니다.
 - **실적·상장주식수 (point-in-time)**: DART 공시 정정 이력을 `knowledge_date` 기준으로 쌓아 과거 조회 시 미래 참조를 막습니다.
 - **공매도·신용·컨센서스·지수 공지**: 키움, 네이버, wiseindex, KRX에서 일별·주별 시장 지표를 수집합니다.
-- **뉴스·공시 LLM 판정**: 토스증권 뉴스와 DART 공시를 Batch API로 판정해 `news_judgments` 테이블에 기록합니다. 토스는 2026-10-30부터 브라우저 밖 요청을 막고 있어 지금은 DART 공시만 들어옵니다.
+- **뉴스·공시 LLM 판정**: DART 공시를 Batch API로 판정해 `news_judgments` 테이블에 기록합니다. 토스증권 뉴스 수집은 토스가 2026-10-30부터 브라우저 밖 요청을 막아 2026-12-07 껐습니다(우회하지 않습니다).
 
 전체 DAG 일정과 테이블 목록은 [가이드의 수집 목록](docs/guide.md#무엇을-수집하나)에서, 하루 시간표와 모듈 호출 관계는 [`ARCHITECTURE.md`](ARCHITECTURE.md)에서 확인할 수 있습니다.
 

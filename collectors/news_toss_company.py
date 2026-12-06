@@ -1,5 +1,9 @@
 """토스 종목별 뉴스 피드 → news_articles + news_company_feed (+ 종목별 수집 원장).
 
+**휴면(2026-12-07, #62)** — 토스가 2026-10-30 부터 비브라우저 요청을 400
+invalid-client-state 로 막아(우회하지 않는다) ``daily_toss_company_news`` 를 ``schedule=None``
+으로 껐다. 되살릴 때를 위해 모듈과 테스트는 남겨 둔다.
+
 토스 ``/api/v2/news/companies/{code}`` 는 종목 하나의 뉴스를 과거로 페이지 넘겨
 준다(최대 100페이지·1만 건, 101페이지는 HTTP 400). daily_news 가 받는 하이라이트
 피드(최신 수십 건, 페이지 없음)와 달리 **종목별로, 빠짐없이** 받는다. 스윙 연구와

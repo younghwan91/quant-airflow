@@ -273,38 +273,10 @@ SELECT coalesce(t::text, ''), coalesce(b::text, ''), coalesce((b - t)::text, '')
     return 0
 }
 
-# 토스 뉴스(daily_news 평일 10:05·16:05 하이라이트, daily_toss_company_news 평일 17:10 종목별) 신선도.
-# 2026-10-30 부터 토스가 세션 없는 요청을 400 invalid-client-state 로 막아 두 수집이 매일 실패했는데,
-# 헬스체크는 "오늘 실패한 태스크" 목록에 이름만 섞어 찍어 5주 넘게 원인이 안 보였다. 실패 목록과 별개로
-# 결과물(max(collected_at)·원장 done)이 전 거래일보다 묵었는지 본다. 거래일 달력은 daily_bars
-# (report_theme_freshness 와 같은 규약 — 휴장일엔 기대일도 같이 안 움직인다).
-report_toss_news_freshness() {
-    local row expected toss_last feed_last
-    row=$(ts_psql -qtA -c "SET statement_timeout='30s'" -c "
-SELECT coalesce((SELECT max(date)::text FROM daily_bars WHERE date < '$today' AND date >= '$today'::date - 30), ''),
-       coalesce((SELECT (max(collected_at) AT TIME ZONE 'Asia/Seoul')::date::text FROM news_articles WHERE source = 'toss'), '없음'),
-       coalesce((SELECT (max(finished_at) AT TIME ZONE 'Asia/Seoul')::date::text FROM news_company_feed_fetches WHERE status = 'done'), '없음')
-" 2>/dev/null)
-    IFS='|' read -r expected toss_last feed_last <<< "$row"
-    if [ -z "${expected:-}" ] || [ -z "${toss_last:-}" ] || [ -z "${feed_last:-}" ]; then
-        warn "토스 뉴스 신선도 점검 실패 (DB 연결 안 됨? news_articles/daily_bars 조회 불가)"
-        return 0
-    fi
-    local stale=""
-    # 날짜는 YYYY-MM-DD 라 문자열 비교가 날짜 비교다. '없음' 은 숫자보다 커서 따로 본다.
-    if [ "$toss_last" = "없음" ] || [[ "$toss_last" < "$expected" ]]; then
-        stale+=" news_articles(toss) 마지막 수집 $toss_last;"
-    fi
-    if [ "$feed_last" = "없음" ] || [[ "$feed_last" < "$expected" ]]; then
-        stale+=" 종목별 피드 원장 마지막 done $feed_last;"
-    fi
-    if [ -n "$stale" ]; then
-        warn "토스 뉴스: 전 거래일 $expected 보다 묵었다 —$stale 수집 로그의 HTTP 400(invalid-client-state 면 토스 차단) 확인"
-    else
-        log "토스 뉴스 신선도: 하이라이트 $toss_last · 종목별 $feed_last (전 거래일 $expected)"
-    fi
-    return 0
-}
+# 토스 뉴스 신선도 점검(report_toss_news_freshness)은 2026-12-07 지웠다(#62). 토스가 2026-10-30 부터 세션 없는
+# 요청을 400 invalid-client-state 로 막고(우회하지 않는다), 토스 수집(daily_news·premarket_news_judgment 의
+# collect_toss_news, daily_toss_company_news)을 코드에서 껐다 — 남겨 두면 매 실행 상시 경보가 되어 새 실패를 묻는다.
+# 수집을 되살리면 #62 이전 git 이력에서 함수와 tests/test_toss_news_monitor.py 를 같이 되돌린다.
 
 # 드라이브 백업(19:00 전체 경로)이 마지막으로 성공한 시각. 2026-10-24~31 에
 # 스테이징 디렉터리가 사라져 백업이 8일 연속 실패했는데, 알림이 alerts.log 에만
@@ -494,7 +466,7 @@ SELECT coalesce(max(rcept_dt)::text, '') || '|' || coalesce((current_date - max(
 
 # consensus(네이버 컨센서스, daily_consensus 평일 17:00). 0행 런이 `DONE rows=0` exit 0 이었고(감사 H-03, 수집기는
 # 이제 exit 1) 헬스체크 대상도 아니었다 — 0행이 이어지면 다음 실행의 90일 유니버스가 줄어 스스로 굳는다.
-# 기대일 = 마지막 거래일(daily_bars 달력, report_toss_news_freshness 와 같은 규약). 11:35 엔 오늘 17:00 수집 전이라
+# 기대일 = 마지막 거래일(daily_bars 달력, report_theme_freshness 와 같은 규약). 11:35 엔 오늘 17:00 수집 전이라
 # 전 거래일, 18:00 이후(18:10 점검)엔 오늘 daily_bars(16:00 수집)가 있으면 오늘이다. 휴장일엔 기대일도 안 움직인다.
 # 그 날 행 수도 본다 — 실측 하루 649~660행(2026-11-30~12-04), 반쪽 수집(300 미만)도 경보.
 CONSENSUS_MIN_ROWS=300
@@ -524,7 +496,7 @@ SELECT coalesce((SELECT max(date)::text FROM daily_bars WHERE date $cmp '$today'
 
 # daily_bars_raw(무수정 일봉, daily_bars_raw DAG 평일 19:00 — 최근 5일 덮어쓰기). 18:10 보다 늦게 돌아 예전
 # report_failures 창에도 안 들었고 신선도 점검도 없어 완전히 맹점이었다(감사 N-02). 11:35·18:10 둘 다 오늘 19:00
-# 런 전이므로 기대일 = 오늘 미만 마지막 거래일(daily_bars 달력, report_toss_news_freshness 와 같은 규약 — 휴장일엔
+# 런 전이므로 기대일 = 오늘 미만 마지막 거래일(daily_bars 달력, report_theme_freshness 와 같은 규약 — 휴장일엔
 # 기대일도 안 움직인다). 그 날 행 수가 같은 날 daily_bars(같은 --market all 유니버스) 행 수의 절반 미만이면 반쪽 수집.
 report_bars_raw_freshness() {
     local row expected raw_last raw_n bars_n
@@ -561,7 +533,6 @@ report_paused
 report_import_errors
 report_replication
 report_theme_freshness
-report_toss_news_freshness
 report_backup_freshness
 report_paper_ledger
 report_earnings_disclosures

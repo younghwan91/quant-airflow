@@ -62,7 +62,7 @@ H-04 는 코드가 고쳐졌지만(PR #48) 엔드포인트가 죽었다면 태�
 |---|---|---|---|---|
 | `scripts/daily_health_check.sh` 리뷰 N-02 | P2 | `report_failures` 창이 "오늘 00:00 KST 이후" 라 18:10 이후 시작한 태스크(`daily_bars_raw`·`daily_dart_filing_dates`·`weekly_wics`·`daily_index_notices`) 실패가 어느 점검에도 안 잡힌다. `daily_bars_raw` 는 신선도 점검도 없다 | 불필요 | #59 |
 | 같은 리뷰 N-08 | P2 | Airflow import error 점검이 없다 — `_common.py` 가 깨지면 전 DAG 가 사라져도 `report_failures`·`report_paused` 로 안 보인다 | 불필요 | #59 |
-| `dags/daily_news.py`·`daily_toss_company_news.py` 리뷰 N-04 | P2 | 토스 차단으로 평일 최종 실패 4건 + 헬스체크 경보가 매 실행 울려 새 실패가 묻힌다 | 끄는 쪽이면 **§1** | #62 |
+| `dags/daily_news.py`·`daily_toss_company_news.py` 리뷰 N-04 | P2 | **결정·처리(2026-12-07)**: 토스 수집을 코드에서 껐다 — 원래: 토스 차단으로 평일 최종 실패 4건 + 헬스체크 경보가 매 실행 울려 새 실패가 묻힌다 | §1 승인 받음(2026-12-07) | #62 |
 | 여러 DAG 리뷰 N-03 | P3 | `execution_timeout` 없음 — 장전 판정이 09:00 을 넘겨도 돌고, `weekly_delisted_stocks` 가 걸리면 다음 주 런을 막는다 | 불필요 | — |
 | `collectors/adjusted_v2.py` 리뷰 | P3 | 종목별 예외 격리 없음 — 한 종목 예외가 재계산을 중간에 멈춰 테이블이 반은 새 규칙이 된다 | 불필요 | — |
 | `ARCHITECTURE.md` §6 | P3 | 문서·코드 어긋남: `docs/operations.md` "저장소 구조"(17개 DAG·migration 001~013), `earnings_backfill` docstring "월 1회", `docker/Dockerfile` 머리말 "1 DAG", 센서 주석 "PARALLELISM 3", DAG docstring 의 `wait_and_stop.sh` `report_failures` 인용 | 불필요 | — |
@@ -78,13 +78,16 @@ H-04 는 코드가 고쳐졌지만(PR #48) 엔드포인트가 죽었다면 태�
    같은 UTC 시계를 쓰는 곳(`combined`·`daily_bars`·`short_credit`·`dart_earnings`·`naver_consensus`·`storage.date_days_ago`)은 09:00 KST 이후에
    돌아 우연히 안전하다(`AUDIT_MASTER.md` C-01, `ARCHITECTURE.md` §3). 결정할 것: compose `TZ: Asia/Seoul` 을 넣을지, 아니면 수집기마다
    `ZoneInfo("Asia/Seoul")` 로 명시할지. 함께 C-01 이전에 찍힌 `news_judgments` 행을 읽기 전용 쿼리로 재고 `legacy` 로 옮길지.
-3. **토스 뉴스 수집을 끌지** — 토스가 2026-10-30 부터 비브라우저 요청을 막았고 우회하지 않는다(`ARCHITECTURE.md` §5.1). `daily_news`·
+3. **토스 뉴스 수집을 끌지 — 결정(2026-12-07): 끈다.** `daily_toss_company_news` 는 `schedule=None`, `daily_news`·`premarket_news_judgment`
+   의 `collect_toss_news` 태스크 제거, 헬스체크 `report_toss_news_freshness` 삭제(수집기 모듈은 휴면으로 남김). 배경: 토스가 2026-10-30 부터 비브라우저 요청을 막았고 우회하지 않는다(`ARCHITECTURE.md` §5.1). `daily_news`·
    `premarket_news_judgment`·`daily_toss_company_news` 의 토스 태스크가 평일마다 최종 실패한다(리뷰 N-04). 선택지: 토스 태스크·DAG 를
    `schedule=None`(§4 "켜고 끄는 상태는 코드에")으로 끄고 `report_toss_news_freshness` 를 정리하거나, 차단을 "알려진 장애" 한 줄로 접는다.
    → #62
-4. **대체 뉴스 원천** — 토스를 끄면 기사 판정 입력은 DART 공시만 남는다(`ARCHITECTURE.md` §4 수집기 표). 다른 원천을 붙일지, 붙인다면
+4. **대체 뉴스 원천** — (2026-12-07: 토스를 껐으니 판정 입력은 이제 DART 공시뿐이다. 대체 원천은 붙이지 않은 채 열어 둔다.) 토스를 끄면 기사 판정 입력은 DART 공시만 남는다(`ARCHITECTURE.md` §4 수집기 표). 다른 원천을 붙일지, 붙인다면
    어느 것인지는 열린 질문이다. 로그인이 필요한 소스는 긁지 않는다(`CLAUDE.md` §6). → #62 에서 결정만 기록
-5. **H-04 후속 — `frgn.naver` 태스크 제거** — PR #48 이 실패를 마커로 굳히지 않고 exit 1 로 바꿨고, 10-24 이후 주간 런이 전 대상 0건이었다
+5. **H-04 후속 — `frgn.naver` 태스크 제거 — 결정(2026-12-07): 뺐다.** 같은 날 `frgn.naver?code=005930&page=1` 이 302 →
+   `stock.naver.com/domestic/stock/005930/investmentinfo` 로 사라진 것을 확인하고 `backfill_delisted_flow` 를 뺐다(수집기는 휴면).
+   `naver_flow` 마커 정리는 별도 DB 작업. 배경: PR #48 이 실패를 마커로 굳히지 않고 exit 1 로 바꿨고, 10-24 이후 주간 런이 전 대상 0건이었다
    (PR #48 커밋 메시지). 엔드포인트가 죽었으면 `weekly_delisted_stocks` 마지막 태스크가 매주 실패한다. 태스크 제거와 죽은 뒤 찍힌
    `backfill_markers(source='naver_flow')` 삭제는 §1(`AUDIT_MASTER.md` H-04). → #62
 6. **알림 웹훅 개통** — `ALERT_WEBHOOK_URL` 이 비어 모든 알림이 `alerts.log` 에만 쌓인다(`docs/operations.md` "알림"). 넣는 날 컨테이너 재생성이
