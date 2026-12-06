@@ -11,7 +11,7 @@ New here? Start with the [README](../README.en.md).
 
 ## What It Collects
 
-22 Airflow (LocalExecutor) DAGs, 20 of which run on schedule. Every collector performs a `(code, date)` upsert—making re-runs idempotent—and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
+23 Airflow (LocalExecutor) DAGs, 21 of which run on schedule. Every collector performs a `(code, date)` upsert—making re-runs idempotent—and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
 
 | Domain | Source | Tables | DAG |
 |---|---|---|---|

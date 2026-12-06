@@ -11,7 +11,7 @@
 
 ## 무엇을 수집하나
 
-Airflow(LocalExecutor) DAG 22개, 그중 20개가 스케줄로 돈다. 모든 수집기는 `(code, date)` upsert 라 몇 번을 다시 돌려도 안전하고, 행마다 `source`(kiwoom/naver/krx/dart) 를 남긴다.
+Airflow(LocalExecutor) DAG 23개, 그중 21개가 스케줄로 돈다. 모든 수집기는 `(code, date)` upsert 라 몇 번을 다시 돌려도 안전하고, 행마다 `source`(kiwoom/naver/krx/dart) 를 남긴다.
 
 | 영역 | 소스 | 테이블 | DAG |
 |---|---|---|---|
