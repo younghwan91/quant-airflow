@@ -7,5 +7,7 @@ cron_updown.log
 scripts/backup_to_gdrive.cron.log
 plugins/
 airflow.db
+# 로컬 sqlite 수집본(storage.default_db_path = data/kr_quant.db) — 수집 데이터는 공개 레포에 올리지 않는다(CLAUDE.md §6)
+/data/
 .DS_Store
 .omc/
