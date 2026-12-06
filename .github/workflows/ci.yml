@@ -50,6 +50,9 @@ jobs:
         # 오류가 남아 있는 게 정상이다. 그래서 실패해도 CI 를 막지 않는다 — 결과는
         # 로그에서 본다. 오류를 0 으로 만든 뒤 continue-on-error 를 지워 차단으로
         # 올리는 것이 로드맵 항목이다. 대상·옵션은 pyproject 의 [tool.mypy].
+        # mypy 는 3.11(컨테이너 런타임, pyproject 의 python_version)에서만 돈다. 3.12+ 러너에선
+        # 그 버전용 numpy 스텁의 `type` 문을 3.11 기준으로 읽다가 첫 줄에서 멈춰 검사가 안 된다.
+        if: matrix.python-version == '3.11'
         continue-on-error: true
         run: mypy
 
