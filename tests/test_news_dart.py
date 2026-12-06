@@ -113,3 +113,31 @@ def test_scrape_with_rotation_raises_when_all_keys_exhausted(monkeypatch):
         asyncio.run(_scrape_with_rotation(["key1", "key2"]))
 
     assert _FakeScraper.calls == ["key1", "key2"]
+
+
+def test_collect_raises_without_dart_key(monkeypatch):
+    """키 없음은 0건 성공이 아니다 — 감사 M-04."""
+    monkeypatch.setattr(news_dart, "collect_keys", lambda: [])
+    with pytest.raises(RuntimeError, match="DART_API_KEY"):
+        asyncio.run(news_dart.collect(None))
+
+
+def test_weekday_zero_disclosures_only_warns(capsys):
+    from datetime import date
+
+    monday, saturday = date(2026, 12, 7), date(2026, 12, 5)
+    assert news_dart.warn_if_weekday_empty({"fetched": 0, "disclosures": 0}, monday) is True
+    assert "⚠️" in capsys.readouterr().out
+    assert news_dart.warn_if_weekday_empty({"fetched": 0, "disclosures": 0}, saturday) is False
+    assert news_dart.warn_if_weekday_empty({"fetched": 3, "disclosures": 3}, monday) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_main_exits_zero_with_warning_on_empty_weekday(tmp_path, monkeypatch, capsys):
+    async def _empty(con):
+        return {"fetched": 0, "disclosures": 0}
+
+    monkeypatch.setattr(news_dart, "collect", _empty)
+    monkeypatch.setattr("sys.argv", ["news_dart", "--db", str(tmp_path / "t.db")])
+    assert news_dart.main() == 0
+    assert "fetched=0" in capsys.readouterr().out

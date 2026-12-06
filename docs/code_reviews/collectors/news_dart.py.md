@@ -58,7 +58,7 @@
 - 020 이 아닌 예외(네트워크·인증 등)는 첫 키에서 그대로 올라가 다음 키를 시도하지 않는다.
 
 ### `collect(con)`
-- `collect_keys()` 가 비면 **`{"fetched": 0, "disclosures": 0}` 반환 = 성공**(§6 M-04).
+- `collect_keys()` 가 비면 `RuntimeError`(§6 M-04, 이슈 #57).
 - 아니면 스크레이프 → upsert → 건수 반환. `upsert_disclosures` 는 레코드 수(`len(records)`)를 돌려준다(DO UPDATE 경로).
 
 ### `main()`
@@ -70,13 +70,13 @@
 - **point-in-time**: `published_at` 은 접수**일** 00:00 KST — 장전 공시인지 장후 공시인지 구분할 수 없다. 거래 가능 시점은 소비자가
   보수적으로(다음 거래일) 잡아야 한다. `collected_at` 은 매 실행 덮어써져 "마지막 수집 시각" 이 된다(첫 관측 시각이 아니다).
 - **NULL ≠ 0**: 비상장사 공시의 `ticker` 는 `""` 로 저장된다 — "모름/해당 없음" 이 NULL 이 아니다(§6).
-- **빈 응답(§5)**: 0건·키 없음·부분 결과 모두 exit 0.
+- **빈 응답(§5)**: 키 없음은 예외. 평일 0건은 경고 줄만(공휴일), 부분 결과는 여전히 exit 0.
 
 ## 6. 발견 사항
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Medium | 키가 없으면 `{"fetched": 0}` 로 성공, 평일 0건도 exit 0 | `collect` 의 `if not keys: return {...}`, `main` 이 무조건 0 | **AUDIT M-04**, 18285dc 미수정. DAG 경로는 `dart_env()` 가 먼저 죽어 키 없음은 수동 실행에서만 생긴다. 평일 0건 가드는 공휴일 오경보 때문에 경고부터 |
+| Medium | 키가 없으면 `{"fetched": 0}` 로 성공, 평일 0건도 exit 0 | `collect` 의 `if not keys: return {...}`, `main` 이 무조건 0 | **AUDIT M-04 수정**(이슈 #57): 키 없음은 `RuntimeError`, 평일 0건은 `warn_if_weekday_empty` 경고 줄만(KST 날짜, exit 0). DAG 경로는 `dart_env()` 가 먼저 죽어 키 없음은 수동 실행에서만 생긴다. 평일 0건 가드는 공휴일 오경보 때문에 경고부터 |
 | Medium | 020 이 아닌 DART 오류가 나면 라이브러리가 **부분 결과**를 정상처럼 돌려준다 — 2쪽 이후 공시가 조용히 빠진다 | krx-news-client `DartScraper.scrape_disclosures` 의 `except Exception: logger.exception(...); break`(로컬 체크아웃 기준 — 이미지에는 SHA 핀 버전이 들어 있어 같은지 확인 남음) | **신규**. 창이 어제~오늘이라 한 날짜는 최대 6번(그날 3회 + 다음 날 3회) 다시 받는다 — 그중 한 번이라도 완전히 받으면 메워지지만, 오류가 이틀 이어지면 영구 누락되고 어느 경우든 태스크는 초록이다. 또 그날 판정(`news_judge`)은 누락된 공시 없이 돈다. 라이브러리에 `strict` 옵션을 두거나 `total_count` 와 받은 행 수를 비교해야 한다 |
 | Medium | 비상장사 공시의 `ticker` 가 `""`(빈 문자열)로 저장되고, `news_judge._pending_items` 의 공시 쿼리는 `ticker IS NOT NULL` 만 봐서 **빈 티커 공시도 LLM 판정 대상**이 된다 | `_disclosure_record` 가 `d.ticker` 그대로; `Disclosure.ticker: str`; 라이브러리가 `item.get("stock_code", "")`; `news_judge._pending_items` 공시 쿼리에 `LENGTH(ticker)=6` 이 없음(뉴스 쿼리에는 있음) | **신규**. 운영 확인 남음(읽기 전용): `SELECT count(*) FROM disclosures WHERE ticker IS NULL OR length(trim(ticker)) <> 6` 과 같은 조건의 `news_judgments` 건수. 수정: 적재 때 `ticker.strip() or None`(§3 NULL ≠ 0) + `news_judge` 공시 쿼리에 6자리 조건 |
 | Low | `collected_at` 이 재수집마다 덮어써져 첫 관측 시각을 잃는다 | `_upsert` DO UPDATE 가 PK 밖 전 컬럼 갱신 | 신규. lookahead 방향은 아니다(늦게 찍힘). 첫 관측이 필요하면 `ON CONFLICT ... DO UPDATE SET` 에서 `collected_at` 을 빼야 한다 |

@@ -89,6 +89,10 @@ def main() -> int:
 
     Returns:
         종료 코드 0.
+
+    Raises:
+        SystemExit: 상폐 목록이 0건일 때 — 수천 건이 정상인 목록이라 0건은 로그인 벽·응답 형식 변경이다
+            (감사 M-04, CLAUDE.md §5). DB 에는 아무것도 쓰지 않는다.
     """
     ap = argparse.ArgumentParser(
         description="KRX 상장폐지종목 마스터 리스트 수집 (생존편향 보정용, 무인증)")
@@ -100,6 +104,9 @@ def main() -> int:
 
     delisted = fetch_delisted_list()
     print(f"KRX 상장폐지 리스트 {len(delisted)}건", flush=True)
+    if not delisted:
+        con.close()
+        raise SystemExit("KRX finder_listdelisu 0건 — 로그인 벽/응답 형식 변경 의심, 빈 응답을 성공으로 넘기지 않는다(CLAUDE.md §5)")
 
     # 상폐 리스트(수천 건)를 통째로 IN(...) 파라미터로 넘기면 대형 파라미터 목록이
     # 플래너에 부담을 준다(실측: 공유메모리 부족 에러) — daily_bars는 종목 수(~2,600)만큼만
