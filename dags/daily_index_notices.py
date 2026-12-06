@@ -30,10 +30,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["kr-quant", "index", "reference", "daily"],
 )
-def daily_index_notices():
+def daily_index_notices() -> None:
+    """KRX 지수운영공지 일일 수집 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_index_notices() -> None:
+        """KRX 지수운영공지와 지수 구성종목 변경을 수집한다."""
         run_collector([
             sys.executable, "-m", "collectors.krx_index_changes",
             "--db", timescale_dsn(),

@@ -16,13 +16,25 @@
 | 등급 | 건수 | 대표 |
 |---|---|---|
 | Critical | 1 | 장전 뉴스 판정의 `knowledge_date` 가 하루 앞당겨 찍힌다 (C-01) |
-| High | 4 | 키움 스윕이 전종목 실패해도 exit 0 (H-01), 빈 종목 목록을 성공 처리 (H-02) |
+| High | 5 | 키움 스윕이 전종목 실패해도 exit 0 (H-01), 빈 종목 목록을 성공 처리 (H-02), `adjusted_v2` 전체 재계산이 폐지 종목을 조용히 빠뜨림 (N-01, 12-07 추가) |
 | Medium | 8 | 늦게 낸 실적에 법정 마감일이 찍힘 (M-01), DSN 비밀번호가 명령줄에 노출 (M-03) |
 | Low | 10 | 투자자 수급 컬럼 `INTEGER` (L-01), 데드코드·낡은 참조 |
 
 운영 점검(같은 날)에서 따로 나온 것: 토스 뉴스가 2026-10-30부터 비브라우저 요청 차단(400 `invalid-client-state`)으로 수집 불가.
 krx-news-client #30·quant-airflow #43 로 차단을 드러내고 헬스체크를 붙였다. Airflow 웹서버 stale pid 재시작 루프는 pid 파일을 지워 복구했고,
 재발 방지(compose)는 §1 승인 대기다. `earnings_disclosures` 정기 수집은 #42·#44·#45 로 해결됐다.
+
+### 해결 현황 (2026-12-07)
+
+| ID | 상태 | 반영 |
+|---|---|---|
+| C-01·H-01·H-02·H-03·H-04 | 해결 | PR #48 (머지됨) |
+| L-06 `upsert_daily_bars_adjusted` | 삭제 | 타입 힌트·docstring 리팩터 PR |
+| L-09 `scripts/sync_to_timescale.py` | 삭제(테스트 포함) | 타입 힌트·docstring 리팩터 PR |
+| `config.repo_root` `parents[2]` → `parents[1]` | 해결 | 타입 힌트·docstring 리팩터 PR |
+| N-01 `adjusted_v2.collect` `start` 재사용 | 미해결 | 12-07 추가, 아래 §1 |
+
+C-01 의 운영 DB 기존 행 점검·`legacy` 이전과 compose `TZ`(§1 승인)는 별도다.
 
 ---
 
@@ -160,6 +172,40 @@ today = today or datetime.now().strftime("%Y%m%d")
 ```
 
 엔드포인트가 정말 죽었으면 태스크 제거는 §1 승인. 그 전에 `backfill_markers WHERE source='naver_flow'` 를 날짜별로 보고, 죽은 뒤 찍힌 마커는 지운다(§1).
+
+### N-01 [High] `adjusted_v2.collect` 의 `start` 변수 재사용 — 확인 (2026-12-07 추가)
+
+`collectors/adjusted_v2.py` `collect` — `:244`, `:272`, `:285-286`. 수동 전용 수집기다(DAG·크론 없음, `python -m collectors.adjusted_v2`).
+
+`start` 는 처음에 `daily_bars_raw` 의 `min(date)` 로 잡혀(`:244`) 폐지 종목 목록 쿼리(`date >= %s`)에 쓰인다. 그런데 상장 종목
+루프 안에서 `start = listing_start(...)`(`:272`)로 **같은 이름을 덮어쓴다**. 루프는 `listed + delisted` 순서라, 폐지 종목 분기의
+행 쿼리(`:285-286`, `... WHERE code = %s AND date >= %s`)는 마지막 상장 종목의 `listing_start` 값을 받는다.
+
+- 시나리오: 전 종목 재계산. 마지막 상장 종목은 대개 장외 시세가 없어 `listing_start` 가 `None` → `date >= NULL` → 폐지 종목
+  **전부 0행**. 오류 없이 `stats["delisted"]` 는 종목 수만큼 올라가고 `daily_bars_adj_v2` 의 폐지 종목 행은 갱신되지 않는다
+  (기존 행은 그대로 남는다 — upsert 라 지우지는 않는다). 마지막 상장 종목에 `pre_listing` 이 있으면 그 날짜 이전 폐지 행만 빠진다.
+- 드러나지 않는 이유: `--codes` 에 폐지 코드만 주면 `listed` 가 비어 루프가 `start` 를 덮지 않으므로 정상 동작한다. `collect` 를
+  부르는 테스트가 없다(`tests/test_adjusted_v2.py` 는 순수 함수만 본다).
+
+```diff
+ # collectors/adjusted_v2.py  collect()
+-            start = listing_start([r[0] for r in rows], [d for d, in fetchall(
++            krx_start = listing_start([r[0] for r in rows], [d for d, in fetchall(
+                 con, "SELECT date FROM daily_bars_listed_naver WHERE code = %s", (code,))])
+-            if start:
+-                print(f"  상장 전 장외 시세 {code} ~{start} {sum(r[0] < start for r in rows)}행 → pre_listing", flush=True)
++            if krx_start:
++                print(f"  상장 전 장외 시세 {code} ~{krx_start} {sum(r[0] < krx_start for r in rows)}행 → pre_listing", flush=True)
+                 stats["pre_listing"] += 1
+-            inferred = infer_events([r for r in rows if not start or r[0] >= start], kiwoom_adj, events)
++            inferred = infer_events([r for r in rows if not krx_start or r[0] >= krx_start], kiwoom_adj, events)
+ ...
+-            recs = build_code(code, rows, {**events, **inferred}, minutes, start)
++            recs = build_code(code, rows, {**events, **inferred}, minutes, krx_start)
+```
+
+재발 방지: 상장 1종목(장외 시세 없음) + 폐지 1종목을 넣은 가짜 연결로 `collect` 를 돌려 폐지 행이 나오는지 보는 테스트.
+이미 돈 전체 재계산이 있었다면 `daily_bars_adj_v2` 의 폐지 종목 행은 그 이전 계산값이다 — 수정 뒤 한 번 다시 돌린다.
 
 ### M-01 [Medium] `earnings_backfill --knowledge-date avail` 이 늦게 낸 실적에 법정 마감일을 찍는다 — 확인
 

@@ -63,6 +63,13 @@ def adjust(rows: list[tuple], events: dict[date, float]) -> list[tuple]:
 
     ``rows``: (date, open, high, low, close, volume, trade_value) 날짜 오름차순.
     ``events``: {이벤트일: upd_rt(%)}. 반환: (date, o, h, l, c, volume, trade_value, raw_close, factor) 오름차순.
+
+    Args:
+        rows: 원주가 일봉 ``(date, open, high, low, close, volume, trade_value)`` 날짜 오름차순.
+        events: 이벤트일 → ``upd_rt``(%) — 그날 **앞** 행에만 ``1 + upd_rt/100`` 을 곱한다.
+
+    Returns:
+        ``(date, o, h, l, c, volume, trade_value, raw_close, factor)`` 날짜 오름차순 리스트.
     """
     ev = sorted(events.items(), reverse=True)
     out = []
@@ -82,6 +89,15 @@ def adjust(rows: list[tuple], events: dict[date, float]) -> list[tuple]:
 
 
 def _mul(x: float | None, f: float) -> float | None:
+    """가격에 계수를 곱하고 소수 넷째 자리로 반올림한다(NULL 은 그대로).
+
+    Args:
+        x: 가격. ``None`` 이면 ``None`` 을 돌려준다.
+        f: 누적 계수.
+
+    Returns:
+        ``round(x * f, 4)`` 또는 ``None``.
+    """
     return None if x is None else round(x * f, 4)   # 0.02 × 2,060,000 = 41200.00000000004 같은 꼬리 제거
 
 
@@ -90,6 +106,14 @@ def krx_patch(row: tuple, minute: tuple | None) -> tuple[tuple, str]:
 
     ``row``: adjust() 한 행. ``minute``: (open, high, low, close, volume, trade_value_won) 또는 None.
     분봉은 원 가격(수집 당시 기준)이라 원주가 시가와 같은지로 기준을 확인하고, 같으면 계수를 곱한다.
+
+    Args:
+        row: ``adjust()`` 한 행 ``(date, o, h, l, c, volume, trade_value, raw_close, factor)``.
+        minute: 분봉 집계 ``(open, high, low, close, volume, trade_value_won)`` 또는 ``None``.
+
+    Returns:
+        ``(바꾼 행, close_src)`` — close_src 는 ``"halted"``·``"no_krx_source"``·``"minute_basis_mismatch"``·
+        ``"minute_krx"`` 중 하나. ``no_krx_source``·``minute_basis_mismatch`` 는 OHLCV 를 NULL 로 둔다.
     """
     d, o, _h, _l, _c, v, _tv, raw_c, f = row
     raw_open = None if o is None else o / f
@@ -114,6 +138,14 @@ def infer_events(rows: list[tuple], kiwoom_adj: dict[date, float], events: dict[
     전날·그날 비율(daily_bars ÷ 원주가)이 정확히 그만큼 바뀐다(0.1·0.5·2.0·1.5 …). 조건: 원주가 |log| > 0.4,
     비율 계단 |log| > 0.1, 키움 수정주가 자체의 일간 변화 ≤ 31%(가격제한폭 안 — 수집 시점 이음매 날은 빠진다).
     반환: {날짜: upd_rt(%)} — ``events`` 에 0 아닌 값이 있는 날은 건드리지 않는다.
+
+    Args:
+        rows: 원주가 일봉 ``(date, open, high, low, close, volume, trade_value)`` 날짜 오름차순.
+        kiwoom_adj: 날짜 → 키움(없으면 네이버) 수정 종가.
+        events: 이미 아는 이벤트 날짜 → ``upd_rt``(%). 여기 있는 날은 추정하지 않는다.
+
+    Returns:
+        추정한 이벤트 날짜 → ``upd_rt``(%, 소수 넷째 자리) dict.
     """
     out: dict[date, float] = {}
     prev = None
@@ -135,6 +167,13 @@ def listing_start(raw_dates: list[date], ref_dates: list[date]) -> date | None:
     키움 ka10081 은 K-OTC(2014-08-25~)·프리보드 시절 시세를 같은 코드로 준다: 018260 삼성SDS 원주가 2014-08-25~,
     KRX 상장 2014-11-14. 2026-10-14 실측 8종목 2,606행(046120 오르비텍 2007-11~2010-06 하루 수백 주). 네이버
     siseJson(``daily_bars_listed_naver``)은 KRX 상장일부터 준다. 두 원천이 다 있고 차이가 7일 넘을 때만 자른다.
+
+    Args:
+        raw_dates: 키움 원주가(``daily_bars_raw``) 날짜들.
+        ref_dates: 네이버 수정주가(``daily_bars_listed_naver``) 날짜들.
+
+    Returns:
+        자를 기준인 KRX 상장 첫날, 자를 필요가 없으면 ``None``.
     """
     if not raw_dates or not ref_dates:
         return None
@@ -144,7 +183,18 @@ def listing_start(raw_dates: list[date], ref_dates: list[date]) -> date | None:
 
 def build_code(code: str, rows: list[tuple], events: dict[date, float],
                minutes: dict[tuple[str, date], tuple], start: date | None = None) -> list[tuple]:
-    """``start``(KRX 상장 첫날) 앞 행은 지우지 않고 OHLCV NULL · close_src 'pre_listing' 으로 둔다(틀린 값보다 없는 값)."""
+    """``start``(KRX 상장 첫날) 앞 행은 지우지 않고 OHLCV NULL · close_src 'pre_listing' 으로 둔다(틀린 값보다 없는 값).
+
+    Args:
+        code: 6자리 종목코드.
+        rows: 원주가 일봉 ``(date, open, high, low, close, volume, trade_value)`` 날짜 오름차순.
+        events: 이벤트 날짜 → ``upd_rt``(%) (corporate_actions + 추정분).
+        minutes: ``(code, date)`` → 분봉 일 집계 튜플(``MINUTE_DAILY_SQL`` 결과).
+        start: KRX 상장 첫날(``listing_start``). ``None`` 이면 자르지 않는다.
+
+    Returns:
+        ``COLUMNS`` 순서 튜플 리스트.
+    """
     out = [(code, r[0], *([None] * 8), "pre_listing", "kiwoom_raw") for r in rows if start and r[0] < start]
     rows = [r for r in rows if not start or r[0] >= start]
     for r in adjust(rows, events):
@@ -156,7 +206,16 @@ def build_code(code: str, rows: list[tuple], events: dict[date, float],
 
 
 def delisted_rows(code: str, rows: list[tuple], minutes: dict[tuple[str, date], tuple]) -> list[tuple]:
-    """네이버 수정가격 — 계수 없이 그대로. KRX_ONLY_FROM 이후는 상장 종목과 같은 분봉 규칙."""
+    """네이버 수정가격 — 계수 없이 그대로. KRX_ONLY_FROM 이후는 상장 종목과 같은 분봉 규칙.
+
+    Args:
+        code: 6자리 종목코드.
+        rows: ``daily_bars_delisted_naver`` 행 ``(date, open, high, low, close, volume, trade_value)``.
+        minutes: ``(code, date)`` → 분봉 일 집계 튜플.
+
+    Returns:
+        ``COLUMNS`` 순서 튜플 리스트(``raw_close``·``factor`` 는 NULL).
+    """
     out = []
     for d, o, h, lo, c, v, tv in rows:
         r, src = (d, o, h, lo, c, v, tv, None, 1.0), "naver_adj"
@@ -167,6 +226,19 @@ def delisted_rows(code: str, rows: list[tuple], minutes: dict[tuple[str, date], 
 
 
 def collect(con: Any, codes: list[str] | None = None, table: str = TABLE) -> dict[str, int]:
+    """상장 종목(원주가 × 계수)과 폐지 종목(네이버 수정가격)의 수정 일봉을 다시 계산해 ``table`` 에 upsert 한다.
+
+    Args:
+        con: ``storage.connect()`` Postgres 연결.
+        codes: 일부 종목만 다시 계산할 때의 코드 리스트. ``None`` 이면 전 종목.
+        table: 쓸 표 이름(검사용으로 따로 만들 때 바꾼다).
+
+    Returns:
+        ``listed``·``delisted``·``rows``·``inferred``·``pre_listing`` 건수 dict.
+
+    Raises:
+        SystemExit: sqlite 연결이거나, ``daily_bars_raw`` 가 비었거나, ``KRX_ONLY_FROM`` 이후 분봉이 없을 때.
+    """
     if not _is_pg(con):
         raise SystemExit("Postgres 전용 — minute_bars·corporate_actions 는 운영 DB 에만 있다")
     start = fetchone(con, "SELECT min(date) FROM daily_bars_raw", ())[0]
@@ -221,6 +293,11 @@ def collect(con: Any, codes: list[str] | None = None, table: str = TABLE) -> dic
 
 
 def main() -> None:
+    """CLI 진입점 — ``collect`` 를 돌린다.
+
+    Raises:
+        SystemExit: 결과가 0행일 때(빈 결과를 성공으로 넘기지 않는다).
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--db", default=str(default_db_path()))
     ap.add_argument("--codes", default="", help="쉼표 구분 — 비우면 전 종목")

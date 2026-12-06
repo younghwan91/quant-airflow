@@ -47,15 +47,40 @@ PROGRAM_COLUMNS = ["code", "date", "close", "volume", "prm_sell_amt", "prm_buy_a
 
 
 def _ymd(d: date) -> str:
+    """날짜를 ``"YYYYMMDD"`` 문자열로 바꾼다.
+
+    Args:
+        d: 바꿀 날짜.
+
+    Returns:
+        ``"YYYYMMDD"`` 문자열.
+    """
     return d.strftime("%Y%m%d")
 
 
 def _prev_day(ymd: str) -> str:
+    """``"YYYYMMDD"`` 의 전날(달력일)을 돌려준다.
+
+    Args:
+        ymd: 기준일 ``"YYYYMMDD"``.
+
+    Returns:
+        하루 전 ``"YYYYMMDD"``.
+    """
     return _ymd(datetime.strptime(ymd, "%Y%m%d").date() - timedelta(days=1))
 
 
 def short_windows(since: str, until: str, days: int = SHORT_WINDOW_DAYS) -> list[tuple[str, str]]:
-    """[since, until] 을 ``days`` 일 창으로 — 최근 창부터."""
+    """[since, until] 을 ``days`` 일 창으로 — 최근 창부터.
+
+    Args:
+        since: 구간 시작 ``"YYYYMMDD"``.
+        until: 구간 끝 ``"YYYYMMDD"``.
+        days: 창 길이(달력일).
+
+    Returns:
+        최근 창부터 늘어선 ``(lo, hi)`` ``"YYYYMMDD"`` 쌍 리스트. ``until < since`` 면 빈 리스트.
+    """
     out = []
     end = datetime.strptime(until, "%Y%m%d").date()
     start = datetime.strptime(since, "%Y%m%d").date()
@@ -67,7 +92,20 @@ def short_windows(since: str, until: str, days: int = SHORT_WINDOW_DAYS) -> list
 
 
 def walk_back(call: Callable[[str], list[dict]], since: str, until: str, max_calls: int = 400) -> list[dict]:
-    """기준일 TR 을 ``until`` 부터 ``since`` 까지 거슬러 부른다. 빈 응답·진전 없음에서 멈춘다."""
+    """기준일 TR 을 ``until`` 부터 ``since`` 까지 거슬러 부른다. 빈 응답·진전 없음에서 멈춘다.
+
+    Args:
+        call: 기준일 ``"YYYYMMDD"`` 를 받아 ``dt`` 키가 있는 행 리스트를 돌려주는 TR 호출.
+        since: 구간 시작 ``"YYYYMMDD"``.
+        until: 구간 끝 ``"YYYYMMDD"`` (첫 기준일).
+        max_calls: 호출 상한.
+
+    Returns:
+        ``since <= dt <= until`` 인 행을 모은 리스트(중복 제거 없음).
+
+    Raises:
+        KiwoomAPIError: ``call`` 이 올린 것을 그대로 올린다.
+    """
     rows: list[dict] = []
     anchor = until
     for _ in range(max_calls):
@@ -84,6 +122,16 @@ def walk_back(call: Callable[[str], list[dict]], since: str, until: str, max_cal
 
 
 def build_program_records(code: str, rows: list[dict], today: str) -> list[tuple]:
+    """ka90013 응답 행을 ``program_trading`` 적재 행으로 바꾼다. 오늘 이후(잠정) 행은 뺀다.
+
+    Args:
+        code: 6자리 종목코드.
+        rows: ``stk_daly_prm_trde_trnsn`` 행 리스트.
+        today: 오늘 ``"YYYYMMDD"`` — 이날 이상인 행은 버린다.
+
+    Returns:
+        ``PROGRAM_COLUMNS`` 순서 튜플 리스트(금액은 백만원, ``source="kiwoom_ka90013"``).
+    """
     out = []
     for r in rows:
         dt = r.get("dt", "")
@@ -97,12 +145,36 @@ def build_program_records(code: str, rows: list[dict], today: str) -> list[tuple
 
 
 def _first_dates(con: Any, table: str) -> dict[str, str]:
-    """종목별 기존 최소 날짜(YYYYMMDD) — 그 전날까지만 받는다(종목마다 깊이가 다르다: 공매도 82종목은 330일뿐)."""
+    """종목별 기존 최소 날짜(YYYYMMDD) — 그 전날까지만 받는다(종목마다 깊이가 다르다: 공매도 82종목은 330일뿐).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        table: ``code``·``date`` 컬럼이 있는 대상 표 이름(코드 안 상수만 넘긴다).
+
+    Returns:
+        종목코드 → 최소 날짜 ``"YYYYMMDD"`` dict.
+    """
     return {c: str(d).replace("-", "") for c, d in fetchall(con, f"SELECT code, min(date) FROM {table} GROUP BY code")}
 
 
 def collect(api: Any, con: Any, codes: list[str], what: list[str], *, since: str = SINCE,
             progress_every: int = 50) -> dict[str, int]:
+    """종목마다 고른 종류(공매도·신용·프로그램)를 기존 최소 날짜 전날까지 거슬러 받아 적재한다.
+
+    끝낸 종목은 종류별 ``backfill_markers`` 에 남겨 재실행 때 건너뛴다. 종목 단위 ``KiwoomAPIError`` 는
+    실패로 세고 다음 종목으로 넘어간다.
+
+    Args:
+        api: 키움 클라이언트(``open_session`` 결과).
+        con: ``storage.connect()`` 연결.
+        codes: 대상 종목코드 리스트.
+        what: ``"short"``·``"credit"``·``"program"`` 중 받을 종류.
+        since: 구간 시작 ``"YYYYMMDD"``.
+        progress_every: 진행 줄 간격(종목 수).
+
+    Returns:
+        ``codes``·``failed``·``short``·``credit``·``program`` 건수 dict.
+    """
     today = time.strftime("%Y%m%d")
     first = {w: _first_dates(con, t) for w, t in
              (("short", "short_selling"), ("credit", "credit_balance"), ("program", "program_trading")) if w in what}
@@ -147,6 +219,14 @@ def collect(api: Any, con: Any, codes: list[str], what: list[str], *, since: str
 
 
 def main() -> int:
+    """CLI 진입점 — 키움 세션을 열고 ``collect`` 를 돌린다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: ``--what`` 이 잘못됐거나, 처리한 종목이 있는데 0행일 때.
+    """
     ap = add_common_args(argparse.ArgumentParser(description=__doc__.split("\n")[0]))
     ap.add_argument("--what", default="short,credit", help="short,credit,program 중 쉼표 구분")
     ap.add_argument("--since", default=SINCE)

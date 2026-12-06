@@ -70,10 +70,12 @@ FROM_YEAR = "2016"  # EARNINGS_PIPELINE_PLAN.md 권장치 — 사용자 확인 �
     max_active_runs=1,
     tags=["kr-quant", "collection", "earnings", "backfill"],
 )
-def earnings_backfill():
+def earnings_backfill() -> None:
+    """DART 분기 실적 전체 이력 백필 DAG."""
 
     @task(retries=2, retry_delay=timedelta(minutes=30))
     def collect_earnings_backfill() -> None:
+        """``FROM_YEAR`` 부터 전 종목 실적을 ``knowledge_date=avail`` 로 백필한다."""
         run_collector(
             [
                 sys.executable, "-m", "collectors.dart_earnings",

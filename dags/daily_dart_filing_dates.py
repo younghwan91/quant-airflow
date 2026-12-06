@@ -36,10 +36,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, dart_env, run_collector, 
     max_active_runs=1,
     tags=["kr-quant", "collection", "earnings"],
 )
-def daily_dart_filing_dates():
+def daily_dart_filing_dates() -> None:
+    """DART 실적 공시 접수일 증분 수집 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_filing_dates() -> None:
+        """최근 14일 접수일 창을 훑어 ``earnings_disclosures`` 에 넣는다."""
         run_collector(
             [
                 sys.executable, "-m", "collectors.dart_filing_dates",

@@ -48,6 +48,13 @@ def _universe_query(args: argparse.Namespace) -> tuple[str, dict]:
     버려진다. 커버리지는 하루아침에 생기지 않으므로 매일 확인할 이유가 없다.
     **새로 커버리지가 붙은 종목은 주 1회 전종목 스윕이 잡는다** — 그 스윕이
     없으면 이 필터는 한 번 빠진 종목을 영원히 놓친다.
+
+    Args:
+        args: 파싱한 인자(``all_codes``·``top_n``·선택적 ``covered_days``).
+
+    Returns:
+        ``(sql, params)`` — ``%(name)s`` 이름 자리표시자용 dict 와 함께. ``--covered-days`` 쿼리는
+        Postgres 전용(``make_interval``)이다.
     """
     covered_days = getattr(args, "covered_days", 0)
     if covered_days:
@@ -67,6 +74,15 @@ async def _fetch_both(
     ``BaseScraper.fetch``가 요청마다 자체 throttle(0.3~1.0초 랜덤)을 이미
     거니, 여기서 추가로 sleep을 넣지 않는다 — 동시 실행 개수만 세마포어로
     제한한다(예전 ThreadPoolExecutor(workers=N)과 같은 역할).
+
+    Args:
+        scraper: 공유 ``NaverConsensusScraper``.
+        sem: 동시 실행 개수를 묶는 세마포어.
+        code: 종목코드.
+
+    Returns:
+        ``(code, target_mean, recomm_mean, base_date, fwd_eps, prev_eps, est_year)`` —
+        값이 없으면 각 자리가 ``None``. 스크레이퍼 예외는 잡지 않고 그대로 올린다.
     """
     async with sem:
         tm, rm, bd = await scraper.fetch_consensus(code)
@@ -75,6 +91,20 @@ async def _fetch_both(
 
 
 async def _run(args: argparse.Namespace) -> int:
+    """유니버스를 고르고, 오늘 이미 받은 종목을 뺀 나머지를 동시 조회해 DB 또는 CSV 에 쓴다.
+
+    세 필드(목표주가·투자의견·추정 EPS)가 전부 ``None`` 인 종목은 적재하지 않는다.
+
+    Args:
+        args: :func:`main` 이 파싱한 인자(``db``·``db_table``·``out``·``workers`` 등).
+
+    Returns:
+        :func:`_exit_code` 의 종료코드(0 정상, 1 조회했는데 0행).
+
+    Raises:
+        Exception: 종목별 조회 예외를 격리하지 않으므로 하나라도 터지면 그대로 올라간다
+            (스크레이퍼는 ``finally`` 에서 닫는다).
+    """
     import pandas as pd
 
     from .storage import connect, default_db_path, upsert_consensus
@@ -110,6 +140,7 @@ async def _run(args: argparse.Namespace) -> int:
     db_buffer: list[tuple] = []
 
     def flush_db() -> None:
+        """DB 버퍼를 ``consensus`` 에 upsert 하고 비운다(적재 행 수는 ``n`` 에 누적)."""
         nonlocal n
         if db_buffer:
             upsert_consensus(con, db_buffer)
@@ -132,6 +163,14 @@ async def _run(args: argparse.Namespace) -> int:
                     flush_db()
             else:
                 def _s(x: object) -> object:
+                    """CSV 칸용 — ``None`` 은 빈 문자열, 나머지는 그대로.
+
+                    Args:
+                        x: 칸 값.
+
+                    Returns:
+                        ``x`` 또는 ``""``.
+                    """
                     return x if x is not None else ""
                 w.writerow([today, code, _s(tm), _s(rm), bd or "", _s(fe), _s(pe), est_year or ""])
                 n += 1
@@ -159,6 +198,14 @@ def _exit_code(*, pending: int, written: int, already_today: int) -> int:
     ``pending`` 은 오늘 이미 적재된(``done``) 종목을 뺀 나머지다. 같은 날 재실행이면
     ``pending`` 이 비거나, 첫 실행에서 세 필드가 전부 None 이었던 종목만 남는다 — 그때
     0행은 정상이므로 오늘 이미 적재된 행(``already_today``)이 있으면 0 이다.
+
+    Args:
+        pending: 이번 실행에서 조회한 종목 수.
+        written: 이번 실행에서 적재한 행 수.
+        already_today: 실행 전에 이미 오늘 날짜로 있던 종목 수.
+
+    Returns:
+        조회했는데 0행이고 오늘 행도 없으면 1, 아니면 0.
     """
     if pending and written == 0 and already_today == 0:
         print(f"❌ {pending}종목 조회했는데 0행 — 원천 장애(CLAUDE.md §5)", flush=True)
@@ -167,6 +214,14 @@ def _exit_code(*, pending: int, written: int, already_today: int) -> int:
 
 
 def main() -> int:
+    """네이버 컨센서스 수집 CLI 진입점.
+
+    Returns:
+        :func:`_run` 의 종료코드(0 정상, 1 조회했는데 0행).
+
+    Raises:
+        SystemExit: ``--db-table`` 도 ``--out`` 도 없을 때(``ap.error``).
+    """
     ap = argparse.ArgumentParser(description="네이버 애널리스트 컨센서스 수집 (목표주가·투자의견, 일별 스냅샷)")
     ap.add_argument("--out", default=None, help="출력 CSV (일별 append)")
     ap.add_argument("--top-n", type=int, default=800, help="유동성 상위 N종목")

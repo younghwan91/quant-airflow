@@ -35,6 +35,15 @@ from .storage import connect, upsert_disclosures
 
 
 def _disclosure_record(d: Disclosure) -> tuple:
+    """``Disclosure`` → ``disclosures`` 테이블 한 행.
+
+    Args:
+        d: krx-news-client 가 정규화한 공시.
+
+    Returns:
+        (id, source, title, url, company, ticker, disclosure_type,
+        published_at, collected_at) 튜플. 시각은 ISO 문자열.
+    """
     return (
         d.id,
         d.source.value,
@@ -51,9 +60,19 @@ def _disclosure_record(d: Disclosure) -> tuple:
 async def _scrape_with_rotation(keys: list[str]) -> list[Disclosure]:
     """``DartScraper(key).scrape_disclosures()``를 부르고, 일한도(020)면 다음 키로.
 
-    ``dart_earnings.rotate_on_quota_raising``과 같은 순환 규칙(키 소진 시 다음
-    키, 전부 소진이면 마지막 예외를 올림)이지만 스크레이퍼가 async라 그 sync
-    유틸을 그대로 못 쓴다 — 여기서 async로 다시 구현한다.
+    ``dart_earnings._load_corp_map_with_rotation``·``_fetch_with_rotation``과 같은
+    순환 규칙(키 소진 시 다음 키, 전부 소진이면 마지막 예외를 올림)이다. 원래 정본이던
+    sync 유틸(삭제된 ``collectors/dart.py`` 의 ``rotate_on_quota_raising``)은 스크레이퍼가
+    async라 그대로 못 써서 여기서 async로 다시 구현했다.
+
+    Args:
+        keys: 시도할 DART API 키들(``collect_keys()`` 순서).
+
+    Returns:
+        첫 성공한 키로 받은 공시 리스트.
+
+    Raises:
+        DartQuotaExceededError: 모든 키가 일한도였거나 키가 하나도 없을 때.
     """
     last_exc: DartQuotaExceededError | None = None
     for key in keys:
@@ -69,6 +88,17 @@ async def _scrape_with_rotation(keys: list[str]) -> list[Disclosure]:
 
 
 async def collect(con: Any) -> dict[str, int]:
+    """DART 공시를 받아 ``disclosures`` 에 upsert 한다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        ``fetched``(받은 건수)·``disclosures``(upsert 행 수). 키가 없으면 둘 다 0.
+
+    Raises:
+        DartQuotaExceededError: 모든 키가 일한도일 때.
+    """
     keys = collect_keys()
     if not keys:
         return {"fetched": 0, "disclosures": 0}
@@ -79,6 +109,11 @@ async def collect(con: Any) -> dict[str, int]:
 
 
 def main() -> int:
+    """CLI 진입점 — DART 공시를 한 번 수집한다.
+
+    Returns:
+        프로세스 종료 코드(성공 시 0).
+    """
     parser = argparse.ArgumentParser(description="DART 공시 TimescaleDB 수집기")
     parser.add_argument("--db", default=None, help="DSN (postgresql://... 또는 sqlite 경로)")
     args = parser.parse_args()

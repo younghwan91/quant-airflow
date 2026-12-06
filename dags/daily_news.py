@@ -32,10 +32,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, claude_env, dart_env, run
     max_active_runs=1,
     tags=["kr-quant", "collection", "news"],
 )
-def daily_news():
+def daily_news() -> None:
+    """토스 뉴스·DART 공시 수집 뒤 LLM 판정까지 하는 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_toss_news() -> None:
+        """토스 뉴스를 ``news_articles``·``news_article_tickers`` 에 수집한다."""
         run_collector([
             sys.executable, "-m", "collectors.news_toss",
             "--db", timescale_dsn(),
@@ -43,6 +45,7 @@ def daily_news():
 
     @task(**DEFAULT_TASK_KW)
     def collect_dart_disclosures() -> None:
+        """DART 공시를 ``disclosures`` 에 수집한다."""
         run_collector([
             sys.executable, "-m", "collectors.news_dart",
             "--db", timescale_dsn(),
@@ -51,6 +54,7 @@ def daily_news():
     # 토스가 막혀도 DART 공시·종목별 기사 판정은 돈다 — 런 자체는 실패 태스크로 빨갛게 남는다.
     @task(**{**DEFAULT_TASK_KW, "trigger_rule": "all_done"})
     def judge_news() -> None:
+        """수집된 기사·공시를 ``collectors.news_judge`` 로 판정한다(상류가 실패해도 돈다)."""
         run_collector([
             sys.executable, "-m", "collectors.news_judge",
             "--db", timescale_dsn(),

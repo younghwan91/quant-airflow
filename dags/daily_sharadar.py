@@ -73,7 +73,8 @@ STORE = "/opt/us-data/us_micro.duckdb"
     max_active_runs=1,
     tags=["us", "sharadar", "factor"],
 )
-def daily_sharadar():
+def daily_sharadar() -> None:
+    """Sharadar 벌크 다운로드 → 스토어 재구축 DAG(현재 ``schedule=None``)."""
 
     @task(retries=2, retry_delay=timedelta(minutes=10))
     def download() -> None:

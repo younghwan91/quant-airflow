@@ -27,6 +27,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from .naver_delisted_bars import fetch_sise, parse_sise
@@ -54,7 +55,18 @@ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def fetch_kind_html(from_date: str = "1990-01-01", to_date: str | None = None) -> str:
-    """KIND 상장폐지 현황 — 한 요청에 전 기간(약 2,000건). 응답은 cp949 HTML 표."""
+    """KIND 상장폐지 현황 — 한 요청에 전 기간(약 2,000건). 응답은 cp949 HTML 표.
+
+    Args:
+        from_date: 조회 시작일 ``"YYYY-MM-DD"``.
+        to_date: 조회 끝일 ``"YYYY-MM-DD"``. ``None`` 이면 오늘.
+
+    Returns:
+        cp949 로 디코드한 HTML 본문.
+
+    Raises:
+        urllib.error.URLError: KIND 요청 실패(재시도 없음).
+    """
     to_date = to_date or time.strftime("%Y-%m-%d")
     data = urllib.parse.urlencode({
         "method": "searchDelCompanySub", "currentPageSize": 5000, "pageIndex": 1,
@@ -68,7 +80,14 @@ def fetch_kind_html(from_date: str = "1990-01-01", to_date: str | None = None) -
 
 
 def parse_kind(body: str) -> list[tuple[str, str, str, str]]:
-    """KIND 표 → ``[(code, delist_date, name, reason)]``. 칸: 번호·회사명·종목코드·폐지일자·폐지사유·비고."""
+    """KIND 표 → ``[(code, delist_date, name, reason)]``. 칸: 번호·회사명·종목코드·폐지일자·폐지사유·비고.
+
+    Args:
+        body: ``fetch_kind_html`` 이 돌려준 HTML.
+
+    Returns:
+        6자리 코드·``YYYY-MM-DD`` 폐지일이 맞는 행만 담은 ``(code, delist_date, name, reason)`` 리스트.
+    """
     out = []
     for row in _TR.findall(body):
         cells = [html.unescape(_TAG.sub("", c)).strip() for c in _TD.findall(row)]
@@ -79,7 +98,16 @@ def parse_kind(body: str) -> list[tuple[str, str, str, str]]:
 
 
 def target_codes(con: Any, kind_codes: set[str], *, refetch: bool = False) -> list[str]:
-    """KIND ∪ delisted_stocks(6자리, 코넥스 제외) − stocks(지금 상장) − 이미 받은 코드."""
+    """KIND ∪ delisted_stocks(6자리, 코넥스 제외) − stocks(지금 상장) − 이미 받은 코드.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        kind_codes: KIND 목록의 종목코드 집합.
+        refetch: 참이면 ``backfill_markers`` 에 남은 코드도 다시 대상에 넣는다.
+
+    Returns:
+        정렬된 대상 종목코드 리스트.
+    """
     dl = {r[0] for r in fetchall(con, "SELECT code, market FROM delisted_stocks") if
           re.fullmatch(r"\d{6}", r[0] or "") and r[1] != "코넥스"}
     listed = {r[0] for r in fetchall(con, "SELECT code FROM stocks")}
@@ -89,12 +117,34 @@ def target_codes(con: Any, kind_codes: set[str], *, refetch: bool = False) -> li
 
 
 def to_records(body: str, code: str) -> list[tuple]:
-    """네이버 행(source='naver') → 이 표의 source 로 바꾼다. 정지일 정규화 등은 ``parse_sise`` 그대로."""
+    """네이버 행(source='naver') → 이 표의 source 로 바꾼다. 정지일 정규화 등은 ``parse_sise`` 그대로.
+
+    Args:
+        body: 네이버 siseJson 응답 원문.
+        code: 6자리 종목코드.
+
+    Returns:
+        ``DAILY_BAR_COLUMNS`` 순서 값 뒤에 ``SOURCE`` 를 붙인 행 리스트.
+    """
     return [(*r[:-1], SOURCE) for r in parse_sise(body, code)]
 
 
-def collect(con: Any, codes: list[str], *, fetch=fetch_sise, sleep: float = 0.25,
+def collect(con: Any, codes: list[str], *, fetch: Callable[..., str] = fetch_sise, sleep: float = 0.25,
             progress_every: int = 100) -> dict[str, int]:
+    """종목마다 2006~ 네이버 수정주가를 받아 ``daily_bars_delisted_naver`` 에 적재한다.
+
+    빈 응답(네트워크 실패)은 표시하지 않아 다음 실행에 다시 받고, 응답이 온 코드만 ``backfill_markers`` 에 남긴다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        codes: 받을 종목코드 리스트.
+        fetch: ``fetch_sise(code, start=...)`` 형태의 원문 조회 함수(테스트 주입용).
+        sleep: 요청 사이 대기(초).
+        progress_every: 진행 줄·표시 저장 간격(종목 수).
+
+    Returns:
+        ``codes``·``with_data``·``empty``·``failed``·``rows`` 건수 dict.
+    """
     stats = {"codes": len(codes), "with_data": 0, "empty": 0, "failed": 0, "rows": 0}
     done: list[str] = []
     today = time.strftime("%Y-%m-%d")
@@ -122,6 +172,14 @@ def collect(con: Any, codes: list[str], *, fetch=fetch_sise, sleep: float = 0.25
 
 
 def main() -> int:
+    """CLI 진입점 — KIND 목록을 적재하고 대상 코드의 일봉을 받는다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        RuntimeError: KIND 목록이 1,000건 미만이거나, 대상이 있는데 자료가 한 종목도 없을 때.
+    """
     ap = argparse.ArgumentParser(description="2006~ 폐지 종목 일봉(네이버) + KIND 상장폐지 목록 (028)")
     ap.add_argument("--db", default=None)
     ap.add_argument("--limit", type=int, default=0)

@@ -57,10 +57,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["kr-quant", "collection", "consensus"],
 )
-def daily_consensus():
+def daily_consensus() -> None:
+    """애널리스트 컨센서스 일일 수집 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_consensus() -> None:
+        """네이버 컨센서스를 받는다 — 월요일은 전 종목, 화~금은 최근 90일 커버 종목만."""
         # 월요일만 전종목 스윕(신규 커버리지 편입 탐지), 화~금은 최근 90일 안에
         # 실제로 컨센서스가 잡힌 종목만. 90일인 이유는 분기 실적 시즌을 한 번은
         # 포함해야 일시적으로 조용했던 종목이 탈락하지 않기 때문이다.

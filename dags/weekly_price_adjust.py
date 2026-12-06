@@ -67,7 +67,8 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["swing-it", "maintenance", "price-adjust"],
 )
-def weekly_price_adjust():
+def weekly_price_adjust() -> None:
+    """폐지 종목 일봉 백필 뒤 조정주가를 다시 만드는 주간 DAG."""
 
     # 폐지 종목 시세 백필이 끝났는지 **직접 확인한다.** 두 DAG 는 같은 토요일에
     # 돌지만 스케줄 시각이 달라(10:05 vs 10:40) 데이터 인터벌이 어긋나므로,
@@ -90,6 +91,7 @@ def weekly_price_adjust():
 
     @task(**DEFAULT_TASK_KW)
     def rebuild_adjusted() -> None:
+        """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 다시 만든다."""
         run_collector(
             [
                 sys.executable, "-m", "swing_it.price_adjust",

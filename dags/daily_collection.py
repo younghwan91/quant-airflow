@@ -25,10 +25,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector
     max_active_runs=1,
     tags=["kr-quant", "collection"],
 )
-def daily_collection():
+def daily_collection() -> None:
+    """평일 일봉·수급·업종지수 수집 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_both() -> None:
+        """전 종목 일봉·수급 최근 15일을 upsert 한다."""
         # --prod: 실데이터. 모의서버 기본값은 실제 시세/수급이 아님
         # (kr-quant/README.md 참고).
         # --daily-days/--sd-days: **쓰는 창을 자른다.** 기본값(일봉 0=전량)은
@@ -49,6 +51,7 @@ def daily_collection():
 
     @task(**DEFAULT_TASK_KW)
     def collect_sector() -> None:
+        """업종지수 최근 10일을 upsert 한다(``collect_both`` 보다 먼저, 직렬로)."""
         # 별도 TR(ka20003/ka20006)이라 collect_both와 레이트리밋 버킷이 안
         # 겹침. TimescaleDB는 MVCC라 두 태스크가 동시에 써도 안전(sqlite와
         # 달리 단일 writer 제약 없음).

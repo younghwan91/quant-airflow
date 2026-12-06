@@ -32,6 +32,7 @@ import argparse
 import json
 import urllib.parse
 import urllib.request
+from typing import Any
 
 from .storage import fetchall
 
@@ -41,7 +42,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 
-def parse_delisted_finder(payload: dict) -> list[tuple[str, str, str]]:
+def parse_delisted_finder(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
     """Extract ``[(code, name, market), ...]`` from a ``finder_listdelisu`` response.
 
     Args:
@@ -64,7 +65,15 @@ def parse_delisted_finder(payload: dict) -> list[tuple[str, str, str]]:
 
 
 def fetch_delisted_list() -> list[tuple[str, str, str]]:
-    """Fetch the full KRX delisted-stock list via the no-auth finder endpoint."""
+    """Fetch the full KRX delisted-stock list via the no-auth finder endpoint.
+
+    Returns:
+        ``parse_delisted_finder`` 결과 — ``(code, name, market)`` 튜플 리스트.
+
+    Raises:
+        urllib.error.URLError: KRX 요청이 실패하면 그대로 올린다(재시도 없음).
+        json.JSONDecodeError: 응답이 JSON 이 아닐 때.
+    """
     params = {"bld": "dbms/comm/finder/finder_listdelisu", "mktsel": "ALL",
               "searchText": "", "typeNo": "0"}
     body = urllib.parse.urlencode(params).encode()
@@ -76,6 +85,11 @@ def fetch_delisted_list() -> list[tuple[str, str, str]]:
 
 
 def main() -> int:
+    """CLI 진입점 — 상폐 리스트를 받아 ``daily_bars`` 마지막 거래일과 맞춰 적재한다.
+
+    Returns:
+        종료 코드 0.
+    """
     ap = argparse.ArgumentParser(
         description="KRX 상장폐지종목 마스터 리스트 수집 (생존편향 보정용, 무인증)")
     ap.add_argument("--db", default=None)

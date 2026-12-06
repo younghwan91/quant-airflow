@@ -34,6 +34,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 from .storage import (
     CHECKED_NAVER_BARS,
@@ -88,6 +89,13 @@ def parse_sise(body: str, code: str) -> list[tuple]:
     실측(2026-08-27) 기준 ``daily_bars`` 에 그런 행은 0건이다 — kiwoom 5,262,031 ·
     naver 459,847 행 전부 ``low``/``open``/``high`` 가 양수다. 즉 이 가드는 이미
     들어온 오염을 고치는 게 아니라 앞으로의 회귀를 막는 쪽이다.
+
+    Args:
+        body: ``fetch_sise`` 가 돌려준 siseJson 원문.
+        code: 행에 채울 6자리 종목코드.
+
+    Returns:
+        ``DAILY_BAR_SOURCE_COLUMNS`` 순서의 튜플 리스트(``source='naver'``).
     """
     out: list[tuple] = []
     for dt, o, h, low, c, v in _ROW_RE.findall(body):
@@ -115,7 +123,18 @@ def parse_sise(body: str, code: str) -> list[tuple]:
 
 def fetch_sise(code: str, start: str = HISTORY_START, end: str | None = None,
                *, retries: int = 3, timeout: int = 30) -> str:
-    """siseJson 원문을 가져온다. 실패 시 빈 문자열(호출부가 '데이터 없음'과 동일 취급)."""
+    """siseJson 원문을 가져온다. 실패 시 빈 문자열(호출부가 '데이터 없음'과 동일 취급).
+
+    Args:
+        code: 6자리 종목코드.
+        start: 시작일 ``YYYYMMDD``.
+        end: 종료일 ``YYYYMMDD``. ``None`` 이면 오늘.
+        retries: 네트워크 오류 시 시도 횟수.
+        timeout: 요청 하나의 타임아웃(초).
+
+    Returns:
+        응답 본문 문자열. 모든 시도가 실패하면 빈 문자열.
+    """
     end = end or time.strftime("%Y%m%d")
     url = (f"{SISE_URL}?symbol={code}&requestType=1"
            f"&startTime={start}&endTime={end}&timeframe=day")
@@ -130,7 +149,7 @@ def fetch_sise(code: str, start: str = HISTORY_START, end: str | None = None,
     return ""
 
 
-def _delisted_codes(con, *, refetch: bool = False) -> list[str]:
+def _delisted_codes(con: Any, *, refetch: bool = False) -> list[str]:
     """백필 대상 코드.
 
     6자리 숫자 코드이면서 유가증권/코스닥인 것만 — 폐지 목록에는 채권·ELW 등
@@ -147,6 +166,13 @@ def _delisted_codes(con, *, refetch: bool = False) -> list[str]:
     1,751개가 그렇게 남아 매주 빈 응답을 받았다). 그래서 한 번 조회해 구간 내 데이터가
     없던 코드는 ``naver_checked`` 에 날짜를 남기고 다음부터 건너뛴다 — 상장폐지는 과거
     사실이라 한 번 없으면 영원히 없다.
+
+    Args:
+        con: ``storage.connect()`` 연결(sqlite 또는 Postgres).
+        refetch: ``True`` 면 이미 받았거나 확인 표시된 종목도 포함한다.
+
+    Returns:
+        코드 오름차순 종목코드 리스트.
     """
     start_date = f"{HISTORY_START[:4]}-{HISTORY_START[4:6]}-{HISTORY_START[6:]}"
     # 6자리 숫자 판정은 백엔드마다 다르다 — pg 는 POSIX 정규식, sqlite 는 GLOB.
@@ -165,27 +191,44 @@ def _delisted_codes(con, *, refetch: bool = False) -> list[str]:
     return [r[0] for r in fetchall(con, sql)]
 
 
-def _mark_checked(con, codes: list[str], today: str) -> None:
+def _mark_checked(con: Any, codes: list[str], today: str) -> None:
     """더 받을 게 없는 코드를 기록해 다음 회차부터 건너뛴다.
 
     두 경우다: (1) 구간 내 데이터가 아예 없음, (2) 데이터는 있으나 전부 기존 행과
     겹쳐 새로 쌓을 게 없음. (2)를 빼먹으면 그 코드는 ``source='naver'`` 행이 생기지
     않아 제외 조건에도 안 걸리고 영원히 재조회된다(실측 7건).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        codes: 확인 표시할 종목코드들.
+        today: 기록할 확인일 ``YYYY-MM-DD``.
     """
     mark_checked(con, CHECKED_NAVER_BARS, codes, today)
 
 
-def _insert_bars(con, records: list[tuple]) -> int:
+def _insert_bars(con: Any, records: list[tuple]) -> int:
     """폐지 종목 행 삽입. 이미 있는 (code, date)는 건드리지 않는다.
 
     ``on_conflict="nothing"`` 인 이유: 겹치는 구간이 있다면 그건 키움이 상장 중에
     수집한 실측치이고, 네이버 근사 거래대금으로 덮어쓸 이유가 없다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        records: ``parse_sise`` 가 만든 행들.
+
+    Returns:
+        실제로 새로 들어간 행 수.
     """
     return _upsert(con, "daily_bars", DAILY_BAR_SOURCE_COLUMNS, records,
                    on_conflict="nothing")
 
 
 def main() -> int:
+    """CLI 진입점 — 폐지 종목 일봉을 네이버에서 받아 ``daily_bars`` 에 넣는다.
+
+    Returns:
+        프로세스 종료 코드(항상 0).
+    """
     ap = argparse.ArgumentParser(description="폐지 종목 일봉 백필 (네이버)")
     ap.add_argument("--db", default=None, help="DSN (미지정 시 기본 SQLite 경로)")
     ap.add_argument("--limit", type=int, default=0, help="상위 N종목만 (0=전체)")

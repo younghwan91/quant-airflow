@@ -37,10 +37,12 @@ ETF_CODES = "278530,069500,229200"
     max_active_runs=1,
     tags=["kr-quant", "daily", "kiwoom"],
 )
-def daily_bars_raw():
+def daily_bars_raw() -> None:
+    """무수정 일봉과 지정 ETF 일봉(수정·무수정)을 받는 평일 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_raw() -> None:
+        """전 종목 무수정 일봉 최근 5일을 ``daily_bars_raw`` 에 덮어쓴다."""
         run_collector([
             sys.executable, "-m", "collectors.daily_bars",
             "--market", "all", "--prod", "--rate", "0.9", "--raw", "--days", "5",
@@ -49,6 +51,7 @@ def daily_bars_raw():
 
     @task(**DEFAULT_TASK_KW)
     def collect_etf_raw() -> None:
+        """지정 ETF(``ETF_CODES``) 무수정 일봉 최근 5일을 받는다."""
         run_collector([
             sys.executable, "-m", "collectors.daily_bars",
             "--prod", "--rate", "0.9", "--raw", "--days", "5", "--codes", ETF_CODES,
@@ -57,6 +60,7 @@ def daily_bars_raw():
 
     @task(**DEFAULT_TASK_KW)
     def collect_etf_adjusted() -> None:
+        """지정 ETF(``ETF_CODES``) 수정주가 일봉 최근 15일을 ``daily_bars`` 에 받는다."""
         # daily_bars(수정주가) 쪽 — daily_collection 과 같은 15일 재수집 창.
         run_collector([
             sys.executable, "-m", "collectors.daily_bars",

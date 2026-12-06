@@ -27,10 +27,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector
     max_active_runs=1,
     tags=["kr-quant", "collection"],
 )
-def daily_short_credit():
+def daily_short_credit() -> None:
+    """신용잔고 일일 수집 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_short_credit() -> None:
+        """전 종목 신용잔고 최근 10일을 upsert 한다."""
         # --days 10: **쓰는 창을 자른다.** 기본 100 은 매 실행 334,183행을
         # 썼는데 그중 실제 새 행은 하루치 ~4,600 행 = 98.6% 가 같은 값 재기록이다.
         # short_selling·credit_balance 는 청크 대부분이 압축 상태라 그 재기록이

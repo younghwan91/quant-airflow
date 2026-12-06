@@ -30,6 +30,14 @@ _KST = timezone(timedelta(hours=9))
 
 
 def _article_record(article: NewsArticle) -> tuple:
+    """``NewsArticle`` → ``news_articles`` 테이블 한 행.
+
+    Args:
+        article: krx-news-client 가 정규화한 기사.
+
+    Returns:
+        ``news_articles`` 컬럼 순서의 튜플. 시각은 ISO 문자열.
+    """
     return (
         article.id,
         article.source.value,
@@ -45,15 +53,38 @@ def _article_record(article: NewsArticle) -> tuple:
 
 
 def _ticker_records(articles: list[NewsArticle]) -> list[tuple]:
+    """기사별 언급 종목 → ``news_article_tickers`` 행들.
+
+    Args:
+        articles: 기사 리스트.
+
+    Returns:
+        (article_id, ticker) 튜플 리스트.
+    """
     return [(article.id, ticker) for article in articles for ticker in article.tickers]
 
 
 def _dedupe(articles: list[NewsArticle]) -> list[NewsArticle]:
-    """같은 뉴스가 여러 피드(ALL_HIGHLIGHT/HOT/SOARING_STOCK)에 겹쳐 나올 때 id당 하나만 남긴다."""
+    """같은 뉴스가 여러 피드(ALL_HIGHLIGHT/HOT/SOARING_STOCK)에 겹쳐 나올 때 id당 하나만 남긴다.
+
+    Args:
+        articles: 피드에서 받은 기사들(중복 가능).
+
+    Returns:
+        id 당 마지막 기사 하나씩 남긴 리스트.
+    """
     return list({article.id: article for article in articles}.values())
 
 
 def _as_aware(value: Any) -> datetime:
+    """DB 값(datetime 또는 ISO 문자열)을 tz-aware datetime 으로. naive 면 KST 로 본다.
+
+    Args:
+        value: ``datetime`` 또는 ISO 형식 문자열.
+
+    Returns:
+        시간대가 붙은 ``datetime``.
+    """
     t = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
     return t if t.tzinfo else t.replace(tzinfo=_KST)
 
@@ -65,6 +96,13 @@ def _drop_edited(con: Any, articles: list[NewsArticle]) -> tuple[list[NewsArticl
     같은 기사가 **새 행**이 된다(2026-09-10 ~ 10-08 실측 4건, migrations/017 이 정리).
     나중 판은 lookahead 라 버린다. 같은 published_at 의 재수집은 그대로 갱신한다.
     015 의 종목별 수집기(news_toss_company)와 같은 규칙이다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        articles: 중복 제거된 기사들.
+
+    Returns:
+        (남길 기사들, 고친 판이라 뺀 건수).
     """
     ids = [a.id for a in articles]
     stored: dict[str, set[datetime]] = {}
@@ -80,6 +118,17 @@ def _drop_edited(con: Any, articles: list[NewsArticle]) -> tuple[list[NewsArticl
 
 
 async def collect(con: Any) -> dict[str, int]:
+    """토스 하이라이트 피드를 받아 ``news_articles``·``news_article_tickers`` 에 upsert 한다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        ``fetched``·``unique``·``edited_skipped``·``articles``·``tickers`` 건수.
+
+    Raises:
+        RuntimeError: 피드가 0건일 때(전부 실패로 본다).
+    """
     scraper = TossScraper()
     try:
         articles = await scraper.scrape_news()
@@ -106,6 +155,11 @@ async def collect(con: Any) -> dict[str, int]:
 
 
 def main() -> int:
+    """CLI 진입점 — 토스 뉴스를 한 번 수집한다.
+
+    Returns:
+        프로세스 종료 코드(성공 시 0).
+    """
     parser = argparse.ArgumentParser(description="토스증권 뉴스 TimescaleDB 수집기")
     parser.add_argument("--db", default=None, help="DSN (postgresql://... 또는 sqlite 경로)")
     args = parser.parse_args()

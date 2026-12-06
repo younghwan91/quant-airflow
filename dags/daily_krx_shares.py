@@ -62,10 +62,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["kr-quant", "collection", "shares"],
 )
-def daily_krx_shares():
+def daily_krx_shares() -> None:
+    """KRX 일별 상장주식수 수집 DAG(``schedule=None``, 수동 트리거 전용)."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_krx_shares() -> None:
+        """오늘(KST) 상장주식수 스냅샷을 KRX 에서 받는다."""
         # KST 당일(거래일이면 데이터 존재, 휴장일이면 collector가 codes=0로 무해 처리)
         today = pendulum.now("Asia/Seoul").to_date_string()
         run_collector([

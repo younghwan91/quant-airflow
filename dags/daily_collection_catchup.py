@@ -48,10 +48,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector
     max_active_runs=1,
     tags=["kr-quant", "collection"],
 )
-def daily_collection_catchup():
+def daily_collection_catchup() -> None:
+    """전날 수집에서 빠진 종목을 아침에 다시 받는 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def catchup_both() -> None:
+        """``collectors.combined --update`` 로 낡은 종목만 일봉·수급을 전량 재수집한다."""
         run_collector([
             sys.executable, "-m", "collectors.combined",
             "--market", "all", "--prod", "--rate", "0.9", "--update",

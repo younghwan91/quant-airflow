@@ -34,10 +34,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["kr-quant", "collection", "news"],
 )
-def daily_toss_company_news():
+def daily_toss_company_news() -> None:
+    """토스 종목별 뉴스 피드 일일 수집 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_company_news() -> None:
+        """종목별 토스 뉴스 피드를 ``news_articles``·``news_company_feed`` 에 적재한다."""
         run_collector([
             sys.executable, "-m", "collectors.news_toss_company",
             "--db", timescale_dsn(),

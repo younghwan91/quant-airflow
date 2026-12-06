@@ -56,10 +56,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector
     max_active_runs=1,
     tags=["kr-quant", "collection", "finalize"],
 )
-def daily_finalize():
+def daily_finalize() -> None:
+    """전 거래일 확정치 재수집 → 조정주가 재생성 → 품질 검사 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def finalize_sector() -> None:
+        """업종지수 최근 3일을 확정치로 덮는다."""
         # daily_collection 과 같은 순서·같은 이유: 71초짜리를 먼저 돌려 자격증명이 깨졌으면 일찍 죽는다.
         # 두 키움 태스크는 직렬이어야 한다 — 병렬이면 나중 로그인이 앞 토큰을 무효화한다(8005).
         run_collector([
@@ -69,6 +71,7 @@ def daily_finalize():
 
     @task(**DEFAULT_TASK_KW)
     def finalize_both() -> None:
+        """전 종목 일봉·수급 최근 3일을 확정치로 덮는다."""
         run_collector([
             sys.executable, "-m", "collectors.combined",
             "--market", "all", "--prod", "--rate", "0.9",
@@ -78,6 +81,7 @@ def daily_finalize():
 
     @task(**DEFAULT_TASK_KW)
     def rebuild_adjusted() -> None:
+        """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 다시 만든다."""
         # daily_price_adjust 와 같은 커맨드. 그쪽(16:55)은 T 를 잠정치로 만들었으므로 여기서 다시 만든다.
         run_collector(
             [
@@ -90,6 +94,7 @@ def daily_finalize():
 
     @task(retries=0, trigger_rule="all_done", execution_timeout=timedelta(minutes=10))
     def check_data_quality() -> None:
+        """``collectors.data_checks`` 로 데이터 품질을 검사한다(읽기 전용)."""
         # 읽기만 한다. 재시도 0: 같은 데이터면 같은 판정이라 10분 뒤 다시 돌려도 안 낫는다(CLAUDE.md §5).
         # all_done: 상류(재수집·조정주가)가 실패해도 검사는 돈다 — 그날 원천이 바뀐 것이 상류 실패의 원인일 수 있다.
         # 평소 수 초(실DB 1회 ~8~13초), 10분이면 걸린 것이다.

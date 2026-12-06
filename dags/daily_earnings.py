@@ -46,10 +46,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, dart_env, run_collector, 
     max_active_runs=1,
     tags=["kr-quant", "collection", "earnings"],
 )
-def daily_earnings():
+def daily_earnings() -> None:
+    """DART 분기 실적 일일 증분 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_earnings() -> None:
+        """최근 2분기 실적과 45일 안 정정공시분을 ``earnings`` 에 upsert 한다."""
         run_collector(
             [
                 sys.executable, "-m", "collectors.dart_earnings",

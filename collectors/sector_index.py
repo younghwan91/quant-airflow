@@ -32,7 +32,17 @@ _SCOPES = ("001", "101")  # KOSPI, KOSDAQ
 
 
 def fetch_sector_list(api: KiwoomAPI) -> list[dict]:
-    """All industry codes+names across the KOSPI/KOSDAQ scopes."""
+    """All industry codes+names across the KOSPI/KOSDAQ scopes.
+
+    Args:
+        api: 키움 API 클라이언트.
+
+    Returns:
+        ``{"code", "name"}`` dict 목록(범위 사이 중복 코드는 하나로).
+
+    Raises:
+        RuntimeError: 어느 한 범위(``inds_cd``)라도 ka20003 업종 목록이 비었을 때.
+    """
     seen: dict[str, str] = {}
     for scope in _SCOPES:
         resp = api.sector.all_industry_index(inds_cd=scope)
@@ -47,6 +57,16 @@ def fetch_sector_list(api: KiwoomAPI) -> list[dict]:
 
 
 def _row_to_record(code: str, name: str, row: dict) -> tuple:
+    """ka20006 일봉 한 행을 ``sector_index`` upsert 튜플로 바꾼다.
+
+    Args:
+        code: 업종코드.
+        name: 업종명.
+        row: ka20006 ``inds_dt_pole_qry`` 의 한 행.
+
+    Returns:
+        ``(code, name, date, open, high, low, close, volume, value)`` — 가격은 부호를 뗀 값.
+    """
     return (
         code,
         name,
@@ -74,6 +94,18 @@ def collect(
 
     ka20006 은 한 번에 한 페이지(기준일부터 과거로 약 600봉)만 준다. ``until``(YYYYMMDD)을 주면 응답의 가장 오래된
     날 전날을 다음 기준일로 삼아 ``until`` 에 닿을 때까지 거슬러 간다(2006~ 지수 확장 — 지금 표는 2024-01-26 부터).
+
+    Args:
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        sectors: :func:`fetch_sector_list` 형식의 업종 목록.
+        days: 0 이 아니면 최근 N일만 저장.
+        progress_every: 진행 줄을 찍을 업종 간격.
+        base_dt: 첫 페이지 기준일 ``YYYYMMDD``. 비우면 오늘.
+        until: ``YYYYMMDD``. 주면 이 날짜까지 페이지를 거슬러 가고 그 이전 행은 버린다.
+
+    Returns:
+        ``done``·``failed``·``rows`` 카운터. 업종별 예외는 삼키고 ``failed`` 로 센다.
     """
     start_dt = base_dt or time.strftime("%Y%m%d")
     cutoff = days_ago(days)
@@ -115,6 +147,15 @@ def collect(
 
 
 def main() -> int:
+    """``kq-collect-sector`` CLI 진입점 — 업종지수 일봉 스윕.
+
+    Returns:
+        :func:`.kiwoom_cli.sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+
+    Raises:
+        SystemExit: ``--codes`` 에 없는 업종코드가 섞였을 때.
+        RuntimeError: ka20003 업종 목록이 비었을 때(:func:`fetch_sector_list`).
+    """
     parser = argparse.ArgumentParser(description="키움 업종지수 일봉 SQLite 수집기")
     parser.add_argument("--prod", action="store_true", help="실서버 사용 (기본: 모의)")
     parser.add_argument(

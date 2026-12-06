@@ -79,7 +79,14 @@ class QuotaExhausted(Exception):
 
 def quarter_before(day: dt.date) -> str:
     """``day`` 보다 **앞서** 끝난 마지막 분기의 'YYYYQn' — 분기말 당일 접수는 그 전 분기다
-    (그날 장부가 닫히지도 않았다)."""
+    (그날 장부가 닫히지도 않았다).
+
+    Args:
+        day: 공시 접수일.
+
+    Returns:
+        ``"YYYYQn"`` 문자열.
+    """
     q = (day.month - 1) // 3          # 올해 day 의 달 이전에 끝난 분기 수
     if q == 0:
         return f"{day.year - 1}Q4"
@@ -87,7 +94,15 @@ def quarter_before(day: dt.date) -> str:
 
 
 def classify(report_nm: str, rcept_dt: dt.date) -> tuple[str, str] | None:
-    """보고서명 → (kind, period). 실적 공시가 아니면 None."""
+    """보고서명 → (kind, period). 실적 공시가 아니면 None.
+
+    Args:
+        report_nm: DART ``report_nm`` (``[첨부추가]`` 접두는 원본으로 본다).
+        rcept_dt: 접수일.
+
+    Returns:
+        ``("periodic"|"prelim"|"pl_change", "YYYYQn")``, 실적 원본 공시가 아니거나 비12월 결산이면 ``None``.
+    """
     name = report_nm.strip()
     name = name.removeprefix(ATTACHMENT_ADDED).lstrip()    # 원본 그 자체 — 모듈 docstring
     if name.startswith("[") or "자회사" in name:
@@ -110,7 +125,15 @@ def classify(report_nm: str, rcept_dt: dt.date) -> tuple[str, str] | None:
 
 
 def earliest(code: str, filings: list[dict]) -> list[tuple]:
-    """한 종목의 공시 목록 → (code, period, kind) 마다 가장 이른 원본 한 행."""
+    """한 종목의 공시 목록 → (code, period, kind) 마다 가장 이른 원본 한 행.
+
+    Args:
+        code: 6자리 종목코드.
+        filings: ``list.json`` 의 ``list`` 행(``rcept_dt``·``report_nm``·``rcept_no``).
+
+    Returns:
+        ``(code, period, kind, rcept_dt ISO, rcept_no, report_nm)`` 정렬 리스트.
+    """
     best: dict[tuple[str, str], tuple] = {}
     for f in filings:
         day = dt.datetime.strptime(f["rcept_dt"], "%Y%m%d").date()
@@ -126,10 +149,27 @@ def earliest(code: str, filings: list[dict]) -> list[tuple]:
 
 
 class Lister:
-    """list.json 페이지 수집 — 요청 간격, 키 순환(020), 호출 상한."""
+    """list.json 페이지 수집 — 요청 간격, 키 순환(020), 호출 상한.
+
+    Attributes:
+        calls: 이번 실행에서 한 ``list.json`` 호출 수.
+        max_calls: 호출 상한 — 닿으면 ``QuotaExhausted``.
+    """
 
     def __init__(self, keys: list[str], *, max_calls: int, get: Callable[..., Any] | None = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+        """수집기를 만든다.
+
+        Args:
+            keys: DART API 키 목록(앞에서부터 쓰고 020 이면 다음 키로).
+            max_calls: 이번 실행의 호출 상한.
+            get: ``get(url, params=...)`` 응답 객체를 돌려주는 함수. ``None`` 이면 ``httpx.Client`` 를 만든다.
+            sleep: 요청 간격을 지킬 때 쓰는 대기 함수.
+            clock: 요청 간격을 재는 단조 시계.
+
+        Raises:
+            ValueError: 키가 하나도 없을 때.
+        """
         if not keys:
             raise ValueError("DART API 키가 하나도 없다")
         if get is None:
@@ -140,7 +180,20 @@ class Lister:
         self._keys, self._ki, self._last = keys, 0, -1e9
         self.calls, self.max_calls = 0, max_calls
 
-    def _page(self, params: dict) -> dict:
+    def _page(self, params: dict[str, Any]) -> dict[str, Any]:
+        """한 페이지를 받는다. 020 이면 다음 키로 돌리고 같은 페이지를 다시 묻는다.
+
+        Args:
+            params: ``crtfc_key`` 를 뺀 ``list.json`` 파라미터.
+
+        Returns:
+            응답 JSON. 013(자료 없음)이면 ``{"list": [], "total_page": 0}``.
+
+        Raises:
+            QuotaExhausted: 호출 상한에 닿았거나 모든 키가 020 일 때.
+            RuntimeError: 000·013·020 이 아닌 상태 코드.
+            httpx.HTTPStatusError: HTTP 오류를 그대로 올린다.
+        """
         while True:
             if self.calls >= self.max_calls:
                 raise QuotaExhausted(f"--max-calls {self.max_calls} 도달")
@@ -165,7 +218,18 @@ class Lister:
                 raise RuntimeError(f"DART list.json status {status}: {body.get('message')}")
             return body
 
-    def _all_pages(self, params: dict) -> list[dict]:
+    def _all_pages(self, params: dict[str, Any]) -> list[dict]:
+        """``total_page`` 까지 페이지를 넘기며 ``list`` 행을 모은다.
+
+        Args:
+            params: ``page_no``·``page_count`` 를 뺀 ``list.json`` 파라미터.
+
+        Returns:
+            모든 페이지의 공시 행 리스트.
+
+        Raises:
+            QuotaExhausted: ``_page`` 가 올린 것을 그대로 올린다.
+        """
         out: list[dict] = []
         page = 1
         while True:
@@ -176,6 +240,19 @@ class Lister:
             page += 1
 
     def filings(self, corp_code: str, since: dt.date, until: dt.date) -> list[dict]:
+        """한 회사의 정기공시·거래소공시를 접수일 구간으로 전부 받는다.
+
+        Args:
+            corp_code: DART 8자리 고유번호.
+            since: 접수일 시작.
+            until: 접수일 끝.
+
+        Returns:
+            ``PBLNTF_TYPES`` 순서로 이어 붙인 공시 행 리스트.
+
+        Raises:
+            QuotaExhausted: 호출 상한·모든 키 일한도.
+        """
         out: list[dict] = []
         for ty in PBLNTF_TYPES:
             out.extend(self._all_pages({"corp_code": corp_code, "bgn_de": since.strftime("%Y%m%d"),
@@ -183,7 +260,19 @@ class Lister:
         return out
 
     def window(self, since: dt.date, until: dt.date, types: tuple[str, ...] = PBLNTF_TYPES) -> list[dict]:
-        """corp_code 없이 접수일 창 ``[since, until]`` 의 전 공시 — ``WINDOW_CHUNK_DAYS`` 씩 나눠 묻는다."""
+        """corp_code 없이 접수일 창 ``[since, until]`` 의 전 공시 — ``WINDOW_CHUNK_DAYS`` 씩 나눠 묻는다.
+
+        Args:
+            since: 접수일 시작.
+            until: 접수일 끝.
+            types: 물을 ``pblntf_ty`` 들.
+
+        Returns:
+            창 안 공시 행 리스트(전 종목).
+
+        Raises:
+            QuotaExhausted: 호출 상한·모든 키 일한도.
+        """
         out: list[dict] = []
         start = since
         while start <= until:
@@ -197,7 +286,21 @@ class Lister:
 
 def collect(con: Any, lister: Lister, corp_map: dict[str, str], *, since: dt.date, until: dt.date,
             today: str) -> dict[str, int]:
-    """earnings 에 있는 종목 중 아직 안 훑은 것을 훑는다. 종목 단위로 커밋·마킹 — 중간에 멈춰도 이어 받는다."""
+    """earnings 에 있는 종목 중 아직 안 훑은 것을 훑는다. 종목 단위로 커밋·마킹 — 중간에 멈춰도 이어 받는다.
+
+    ``QuotaExhausted`` 는 잡아서 ``stopped=1`` 로 남기고 멈춘다(다음 실행이 이어 받는다).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        lister: ``list.json`` 수집기.
+        corp_map: 종목코드 → DART corp_code.
+        since: 접수일 시작.
+        until: 접수일 끝.
+        today: 마커에 남길 오늘 ``"YYYY-MM-DD"``.
+
+    Returns:
+        ``universe``·``already``·``scanned``·``no_corp_code``·``rows``·``calls``·``stopped`` 건수 dict.
+    """
     codes = sorted(r[0] for r in fetchall(con, "SELECT DISTINCT code FROM earnings", ()))
     done = checked_codes(con, CHECKED_DART_FILING_DATES)
     todo = [c for c in codes if c not in done]
@@ -232,6 +335,21 @@ def collect_window(con: Any, lister: Lister, *, since: dt.date, until: dt.date,
     창을 **다 받은 뒤에만** 넣는다. DART 는 최신 공시부터 주므로 호출 상한에서 중간에 멈춘 채 넣으면
     같은 분기의 늦은 공시(삼성전자 말일 확정 잠정)만 보고 넣을 수 있고, ``on_conflict="nothing"``
     이라 그 뒤 이른 원본이 와도 못 바로잡는다. 그래서 ``QuotaExhausted`` 는 아무것도 안 쓰고 올린다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        lister: ``list.json`` 수집기.
+        since: 접수일 창 시작.
+        until: 접수일 창 끝.
+        types: 물을 ``pblntf_ty`` 들.
+
+    Returns:
+        ``listed``·``codes``·``candidates``·``rows``·``calls`` 건수 dict.
+
+    Raises:
+        ValueError: ``since > until``.
+        RuntimeError: 창 안 공시가 하나도 없을 때.
+        QuotaExhausted: 창을 다 받기 전에 호출 상한·키 일한도에 닿았을 때(아무것도 쓰지 않는다).
     """
     if since > until:
         raise ValueError(f"창이 거꾸로다: {since} > {until}")
@@ -252,6 +370,15 @@ def collect_window(con: Any, lister: Lister, *, since: dt.date, until: dt.date,
 
 
 def main() -> int:
+    """CLI 진입점 — 백필(종목별) 또는 증분(접수일 창) 모드를 돌린다.
+
+    Returns:
+        종료 코드 — 0 성공, 2 DART 키 없음.
+
+    Raises:
+        QuotaExhausted: 증분 모드에서 창을 다 받기 전에 상한에 닿았을 때(태스크 실패).
+        RuntimeError: 증분 모드 창이 비었을 때.
+    """
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", required=True)
     ap.add_argument("--since", default="2019-01-01")

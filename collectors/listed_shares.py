@@ -61,13 +61,25 @@ def collect(
     *,
     progress_every: int = 50,
 ) -> dict[str, int]:
-    """Collect current shares-outstanding snapshots for ``stocks``. Returns a summary dict."""
+    """Collect current shares-outstanding snapshots for ``stocks``. Returns a summary dict.
+
+    Args:
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        stocks: 수집 대상 종목 dict 목록(``code``·``name``).
+        progress_every: 진행 줄을 찍을 종목 간격.
+
+    Returns:
+        ``done``·``failed``·``rows`` 카운터. 주식수가 0 이하(파싱 실패)인 종목과 종목별
+        예외(``KiwoomAPIError`` 포함 모든 ``Exception``)는 적재하지 않고 ``failed`` 로 센다.
+    """
     today = time.strftime("%Y%m%d")
     stats = {"done": 0, "failed": 0, "rows": 0}
     started = time.monotonic()
     buffer: list[tuple] = []
 
     def flush() -> None:
+        """버퍼의 ``(code, date, shares)`` 를 upsert 하고 비운다(행 수는 ``stats`` 에 누적)."""
         if buffer:
             stats["rows"] += upsert_shares_outstanding(con, buffer, source="kiwoom")
             buffer.clear()
@@ -119,6 +131,14 @@ def collect(
 
 
 def main() -> int:
+    """``kq-collect-shares`` CLI 진입점 — 상장주식수 전종목 스윕.
+
+    Returns:
+        :func:`.kiwoom_cli.sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+
+    Raises:
+        RuntimeError: 대상 종목이 0건일 때(:func:`.kiwoom_cli.build_universe`).
+    """
     # all_kinds=False: ka10001 은 보통주만 받는다 — 플래그가 없으므로
     # build_universe 가 보통주 필터를 항상 적용한다.
     parser = add_common_args(

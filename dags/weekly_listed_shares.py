@@ -47,10 +47,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector
     max_active_runs=1,
     tags=["kr-quant", "collection"],
 )
-def weekly_listed_shares():
+def weekly_listed_shares() -> None:
+    """키움 상장주식수 주간 스냅샷 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_listed_shares() -> None:
+        """전 종목 현재 상장주식수를 키움에서 받는다."""
         run_collector([
             sys.executable, "-m", "collectors.listed_shares",
             "--market", "all", "--prod", "--db", timescale_dsn(),

@@ -217,6 +217,16 @@ EXIT_CONNECT_FAIL = 3
 
 @dataclass(frozen=True)
 class CheckResult:
+    """검사 하나의 결과 — ``main`` 이 ``[OK]``·``[WARN]``·``[FAIL:<종류>]`` 한 줄로 찍는다.
+
+    Attributes:
+        name: 검사 이름(같은 이름은 한 번만 찍는다).
+        ok: 통과 여부.
+        detail: 사람이 읽는 상세.
+        kind: 실패 원인(:data:`KIND_LABEL` 키). 통과면 그 검사의 종류.
+        warn: 통과지만 알려진 결함이 남아 있다.
+    """
+
     name: str
     ok: bool
     detail: str
@@ -230,11 +240,27 @@ class CheckResult:
 
 
 def _shift(t: dt.time, delta: dt.timedelta) -> dt.time:
+    """시각을 ``delta`` 만큼 민다(날짜 넘김은 버린다).
+
+    Args:
+        t: 시각.
+        delta: 더할 간격.
+
+    Returns:
+        민 시각.
+    """
     return (dt.datetime.combine(dt.date.min, t) + delta).time()
 
 
 def day_profile(bar_counts: Mapping[dt.time, int]) -> tuple[bool, bool]:
-    """(개장 지연, 마감 지연). 신년 개장일은 개장만, 수능일은 둘 다 1시간 늦다."""
+    """(개장 지연, 마감 지연). 신년 개장일은 개장만, 수능일은 둘 다 1시간 늦다.
+
+    Args:
+        bar_counts: 그날 분봉 시각(분) → 봉 수. 비어 있으면 안 된다.
+
+    Returns:
+        ``(개장 지연, 마감 지연)``.
+    """
     open_delayed = min(bar_counts) >= DELAYED_OPEN
     lo, hi = LATE_CONTINUOUS
     close_delayed = sum(n for t, n in bar_counts.items() if lo <= t <= hi) >= CLOSE_DELAY_MIN_ROWS
@@ -242,7 +268,15 @@ def day_profile(bar_counts: Mapping[dt.time, int]) -> tuple[bool, bool]:
 
 
 def session_windows(day: dt.date, bar_counts: Mapping[dt.time, int]) -> list[tuple[dt.time, dt.time]]:
-    """그날 허용 세션 창 목록. 지연일이면 해당 끝만 1시간 늦춘다(마감 지연이면 애프터마켓 끝도)."""
+    """그날 허용 세션 창 목록. 지연일이면 해당 끝만 1시간 늦춘다(마감 지연이면 애프터마켓 끝도).
+
+    Args:
+        day: 거래일.
+        bar_counts: 그날 분봉 시각(분) → 봉 수.
+
+    Returns:
+        ``(시작, 끝)`` 창 리스트 — 정규장, 그리고 ``AFTERMARKET_START`` 이후면 애프터마켓.
+    """
     open_delayed, close_delayed = day_profile(bar_counts)
     zero = dt.timedelta(0)
     open_d = DELAY_SHIFT if open_delayed else zero
@@ -254,13 +288,28 @@ def session_windows(day: dt.date, bar_counts: Mapping[dt.time, int]) -> list[tup
 
 
 def close_bar_window(bar_counts: Mapping[dt.time, int]) -> tuple[dt.time, dt.time]:
-    """정규장 종가 봉을 찾을 창 — 마감 지연일(수능)만 16:30~16:32."""
+    """정규장 종가 봉을 찾을 창 — 마감 지연일(수능)만 16:30~16:32.
+
+    Args:
+        bar_counts: 그날 분봉 시각(분) → 봉 수(비어 있으면 평일 창).
+
+    Returns:
+        ``(시작, 끝)`` 시각.
+    """
     d = DELAY_SHIFT if bar_counts and day_profile(bar_counts)[1] else dt.timedelta(0)
     return _shift(CLOSE_BAR_WINDOW[0], d), _shift(CLOSE_BAR_WINDOW[1], d)
 
 
 def outside_minutes(day: dt.date, bar_counts: Mapping[dt.time, int]) -> dict[dt.time, int]:
-    """그날 허용 세션 창 밖 분 → 봉 수."""
+    """그날 허용 세션 창 밖 분 → 봉 수.
+
+    Args:
+        day: 거래일.
+        bar_counts: 그날 분봉 시각(분) → 봉 수.
+
+    Returns:
+        창 밖 시각 → 봉 수(없으면 빈 dict).
+    """
     if not bar_counts:
         return {}
     windows = session_windows(day, bar_counts)
@@ -277,7 +326,18 @@ def check_session(
 ) -> CheckResult:
     """``bar_counts``: 그날 분봉 시각(분) → 봉 수. ``outside_codes``: 창 밖 봉의 서로 다른 종목 수
     (없으면 행 수로 — 종목 수 ≤ 행 수라 보수적이다). 창 밖이 ``fail_rows`` 행 이상이거나 ``fail_codes``
-    종목 이상이면 실패, 그 밑은 떠돌이 봉으로 통과(상세에 남긴다)."""
+    종목 이상이면 실패, 그 밑은 떠돌이 봉으로 통과(상세에 남긴다).
+
+    Args:
+        day: 거래일.
+        bar_counts: 그날 분봉 시각(분) → 봉 수.
+        outside_codes: 창 밖 봉의 서로 다른 종목 수. ``None`` 이면 행 수로 대신한다.
+        fail_rows: 실패 문턱(창 밖 행 수).
+        fail_codes: 실패 문턱(창 밖 종목 수).
+
+    Returns:
+        ``session <day>`` 검사 결과(분봉 0행이면 ``sample`` 실패).
+    """
     name = f"session {day}"
     if not bar_counts:
         return CheckResult(name, False, "minute_bars 0행 — 분봉 수집이 빠졌다(scalp-it)", "sample")
@@ -306,6 +366,13 @@ def krx_tick(price: float | Fraction, day: dt.date | None = None) -> int:
 
     개편 뒤는 코스피·코스닥 공통, 그 전은 코스피 표다 — 개편 전 코스닥 5만원 이상(100원)과 2025-03~ 스팩(1원)은
     이 표보다 가늘고, :func:`base_close` 의 격자 폴백이 그 몫을 잡는다. SQL 판은 migration 031 ``krx_tick_size``.
+
+    Args:
+        price: 가격.
+        day: 기준일. ``None`` 이면 개편 뒤 표.
+
+    Returns:
+        호가단위(원).
     """
     bands = TICK_BANDS if day is None or day >= TICK_REFORM else TICK_BANDS_PRE_REFORM
     for bound, tick in bands:
@@ -315,18 +382,41 @@ def krx_tick(price: float | Fraction, day: dt.date | None = None) -> int:
 
 
 def _exact(x: float | int | Decimal | Fraction) -> Fraction:
-    """DB 값(정수·numeric·real)을 SQL numeric 처럼 십진 그대로 — float 의 이진 꼬리를 끌고 오지 않는다."""
+    """DB 값(정수·numeric·real)을 SQL numeric 처럼 십진 그대로 — float 의 이진 꼬리를 끌고 오지 않는다.
+
+    Args:
+        x: DB 값.
+
+    Returns:
+        정확한 ``Fraction`` (float 는 ``repr`` 십진 표기 기준).
+    """
     if isinstance(x, (int, Decimal, Fraction)):
         return Fraction(x)
     return Fraction(repr(float(x)))
 
 
 def _round_half_up(x: Fraction) -> int:
-    """SQL ``round(numeric)`` 과 같은 반올림(양수에서 0.5 는 올림)."""
+    """SQL ``round(numeric)`` 과 같은 반올림(양수에서 0.5 는 올림).
+
+    Args:
+        x: 반올림할 값.
+
+    Returns:
+        정수(0 에서 먼 쪽으로 0.5 를 올린다).
+    """
     return math.floor(x + Fraction(1, 2)) if x >= 0 else -math.floor(-x + Fraction(1, 2))
 
 
 def tick_round(price: float | Fraction, day: dt.date | None = None) -> int:
+    """가격을 그 가격대 호가단위(:func:`krx_tick`) 격자로 반올림한다.
+
+    Args:
+        price: 가격.
+        day: 기준일. ``None`` 이면 개편 뒤 표.
+
+    Returns:
+        호가단위 배수로 반올림한 가격.
+    """
     tick = krx_tick(price, day)
     return _round_half_up(_exact(price) / tick) * tick
 
@@ -340,6 +430,14 @@ def base_close(close: float | int | Decimal, flu_rt_bp: float | int | Decimal, d
     시장 구분 없이 스팩·개편 전 코스닥도 맞는다. None: 1원 격자로도 못 맞추거나(기준가 재설정) 이웃 격자값도 맞아
     유일하지 않다(flu_rt ≈ −100% 처럼 bp 정밀도가 호가단위보다 굵을 때).
     SQL 판은 migration 031 ``krx_base_close`` — 같은 결과여야 한다.
+
+    Args:
+        close: t+1 의 ``supply_demand.close``.
+        flu_rt_bp: t+1 의 ``flu_rt``(bp).
+        day: t(호가단위 표를 고르는 기준일).
+
+    Returns:
+        복원한 기준가(원), 못 맞추거나 유일하지 않으면 ``None``.
     """
     if close is None or flu_rt_bp is None:
         return None
@@ -361,6 +459,16 @@ def base_close(close: float | int | Decimal, flu_rt_bp: float | int | Decimal, d
 
 
 def _reproduces(close: Fraction, flu_rt_bp: Fraction, base: int) -> bool:
+    """기준가 후보가 ``flu_rt`` 를 ``FLU_RT_TOL_BP`` 안에서 재현하는가.
+
+    Args:
+        close: t+1 종가.
+        flu_rt_bp: t+1 등락률(bp).
+        base: 기준가 후보.
+
+    Returns:
+        재현하면 참.
+    """
     return abs((close / base - 1) * 10_000 - flu_rt_bp) <= FLU_RT_TOL_BP
 
 
@@ -373,6 +481,13 @@ def derive_regular_close(
     ``rows``: ``supply_demand`` 키움 행 (code, date, close, flu_rt) — 거래일 달력도 이 날짜들로 만든다.
     ``base_resets``: ``corporate_actions`` 에서 upd_rt ≠ 0 인 (code, 새 기준 첫 거래일).
     src 는 identity·pending·no_next·gap·base_reset·unmatched(뜻은 031 머리말).
+
+    Args:
+        rows: ``supply_demand`` 키움 행 ``(code, date, close, flu_rt)``.
+        base_resets: ``(code, 새 기준 첫 거래일)``.
+
+    Returns:
+        ``(code, date)`` → ``(정규장 종가 또는 None, src)``.
     """
     by_code: dict[str, list[tuple[dt.date, float | None, float | None]]] = {}
     for code, day, close, flu in rows:
@@ -408,7 +523,19 @@ def check_base_price_identity(
     max_mismatch: float = IDENTITY_MAX_MISMATCH,
     min_pairs: int = IDENTITY_MIN_PAIRS,
 ) -> CheckResult:
-    """``regular_close``: prev_day 정규장 종가(분봉). ``next_rows``: day 의 (code, close, flu_rt)."""
+    """``regular_close``: prev_day 정규장 종가(분봉). ``next_rows``: day 의 (code, close, flu_rt).
+
+    Args:
+        prev_day: 전 거래일(종가를 대조할 날).
+        day: 다음 거래일(수급 행의 날).
+        regular_close: 종목 → prev_day 분봉 정규장 종가.
+        next_rows: day 의 ``(code, close, flu_rt)``.
+        max_mismatch: 불일치율 상한.
+        min_pairs: 대조 표본 하한.
+
+    Returns:
+        ``identity <prev_day>→<day>`` 검사 결과.
+    """
     name = f"identity {prev_day}→{day}"
     pairs = 0
     bad: list[tuple[str, float, int | None]] = []
@@ -438,6 +565,14 @@ def check_base_price_identity(
 
 
 def check_raw_price_canary(close: float | None) -> CheckResult:
+    """``CANARY`` 칸의 ``daily_bars_raw`` 종가가 무수정 값 그대로인가.
+
+    Args:
+        close: 그 칸의 종가. ``None`` 이면 행 없음(통과).
+
+    Returns:
+        ``canary daily_bars_raw ...`` 검사 결과.
+    """
     code, day, expected = CANARY
     name = f"canary daily_bars_raw {code} {day}"
     if close is None:
@@ -456,7 +591,19 @@ class AdjCell:
     """한 종목의 이웃한 두 조정주가 행(prev → t)과 같은 날의 원주가(없으면 None).
 
     ``flu_rt``·``base``: t 의 키움 ``supply_demand`` 등락률(bp)과 그 기준가(= ``close/(1+flu_rt/1e4)``, 전일 정규장
-    종가) — 가격제한폭과 기준가 재설정 판정에 쓴다(모듈 docstring 4). 수급 행이 없으면 None."""
+    종가) — 가격제한폭과 기준가 재설정 판정에 쓴다(모듈 docstring 4). 수급 행이 없으면 None.
+
+    Attributes:
+        code: 종목코드.
+        prev: 직전 조정주가 행의 날.
+        day: t.
+        adj_prev: prev 조정 종가.
+        adj: t 조정 종가.
+        raw_prev: prev 원 종가(없으면 None).
+        raw: t 원 종가(없으면 None).
+        flu_rt: t 의 키움 등락률(bp).
+        base: t 의 기준가.
+    """
 
     code: str
     prev: dt.date
@@ -478,7 +625,17 @@ def pair_adjusted_cells(
     """``adj_rows``(code, date, close)에서 종목마다 이웃한 두 행을 짝짓는다 — t ≥ ``start`` 인 칸만.
 
     prev 는 그 종목의 직전 조정주가 행이다(거래일 달력의 전날이 아니다 — 거래정지로 빈 날을 건너뛴다).
-    조정주가가 NULL·0 이하인 행은 짝에서 뺀다. ``supply``: (code, date) → 키움 수급 (close, flu_rt)."""
+    조정주가가 NULL·0 이하인 행은 짝에서 뺀다. ``supply``: (code, date) → 키움 수급 (close, flu_rt).
+
+    Args:
+        adj_rows: ``daily_bars_adjusted`` 의 ``(code, date, close)``.
+        raw_close: ``(code, date)`` → 원 종가.
+        start: 대조를 시작할 t.
+        supply: ``(code, date)`` → ``(close, flu_rt)``. ``None`` 이면 빈 매핑.
+
+    Returns:
+        ``AdjCell`` 리스트.
+    """
     supply = supply or {}
     by_code: dict[str, list[tuple[dt.date, float]]] = {}
     for code, day, close in adj_rows:
@@ -506,7 +663,15 @@ def raw_in_band(c: AdjCell, band: tuple[float, float] = ADJ_RAW_BAND) -> bool:
 
     수급 등락률이 있으면 KRX 정의 그대로 본다: t 종가/기준가(``1 + flu_rt/1e4``)가 ``band`` 안이고, 기준가가 전일 원
     종가에서 :data:`ADJ_BASE_GAP_MAX`(전일이 2026-09-14~ 이면 :data:`ADJ_BASE_GAP_MAX_AFTERMARKET`) 넘게 떨어져 있지
-    않다(넘으면 이벤트 없는 기준가 재설정 — 298000 2026-06-15 ×2). 수급 행이 없으면 원주가 비로 잰다."""
+    않다(넘으면 이벤트 없는 기준가 재설정 — 298000 2026-06-15 ×2). 수급 행이 없으면 원주가 비로 잰다.
+
+    Args:
+        c: 대조 칸(``raw_prev``·``raw`` 가 양수여야 한다).
+        band: 허용 비율 ``(하한, 상한)``.
+
+    Returns:
+        대조 대상이면 참.
+    """
     lo, hi = band
     if c.flu_rt is not None and c.base is not None:
         gap = ADJ_BASE_GAP_MAX if c.prev < AFTERMARKET_START else ADJ_BASE_GAP_MAX_AFTERMARKET
@@ -515,6 +680,17 @@ def raw_in_band(c: AdjCell, band: tuple[float, float] = ADJ_RAW_BAND) -> bool:
 
 
 def _has_event(events: Mapping[str, list[dt.date]], code: str, prev: dt.date, day: dt.date) -> bool:
+    """``(prev, day]`` 사이에 그 종목의 기준가 재설정 이벤트가 있는가.
+
+    Args:
+        events: 종목 → 이벤트 날짜들.
+        code: 종목코드.
+        prev: 구간 시작(제외).
+        day: 구간 끝(포함).
+
+    Returns:
+        이벤트가 있으면 참.
+    """
     return any(prev < e <= day for e in events.get(code, ()))
 
 
@@ -533,7 +709,21 @@ def check_adjusted_vs_raw(
 
     이벤트도 없고 원주가 비가 ``raw_band`` 안인데 |r_adj/r_raw − 1| > ``dev_max`` 인 칸이 하나라도 있으면 이음매 —
     ``strict``(기본 :data:`ADJUSTED_STRICT`)면 실패, 아니면 ``warn`` 통과(모듈 docstring 4). 원주가가 없는 칸(폐지 종목)은
-    건너뜀이다. 대조 칸이 ``min_pairs`` 보다 적으면 ``strict`` 와 무관하게 실패."""
+    건너뜀이다. 대조 칸이 ``min_pairs`` 보다 적으면 ``strict`` 와 무관하게 실패.
+
+    Args:
+        first: 대조 첫날.
+        last: 대조 끝날.
+        cells: 대조 칸.
+        base_resets: ``(code, date)`` 기준가 재설정 이벤트.
+        dev_max: 이음매 문턱 ``|r_adj/r_raw − 1|``.
+        raw_band: 원주가 비 허용 범위.
+        min_pairs: 대조 칸 하한.
+        strict: 이음매를 실패로 볼지. ``None`` 이면 ``ADJUSTED_STRICT``.
+
+    Returns:
+        ``adjusted_vs_raw <first>~<last>`` 검사 결과.
+    """
     strict = ADJUSTED_STRICT if strict is None else strict
     name = f"adjusted_vs_raw {first}~{last}"
     events: dict[str, list[dt.date]] = {}
@@ -586,7 +776,15 @@ def check_adjusted_canaries(
     """``observed``: (code, t) → r_adj(None = 행 없음). :data:`ADJUSTED_CANARIES` 마다 한 결과.
 
     ``strict``(기본 :data:`ADJUSTED_STRICT`)가 False 면(swing-it 수정 배포 전) 깨진 칸은 ``warn`` 통과, True 면 실패
-    (모듈 docstring 5)."""
+    (모듈 docstring 5).
+
+    Args:
+        observed: ``(code, t)`` → r_adj(행 없으면 None).
+        strict: 깨진 칸을 실패로 볼지. ``None`` 이면 ``ADJUSTED_STRICT``.
+
+    Returns:
+        ``ADJUSTED_CANARIES`` 순서의 검사 결과 리스트.
+    """
     strict = ADJUSTED_STRICT if strict is None else strict
     out: list[CheckResult] = []
     for code, day, lo, hi in ADJUSTED_CANARIES:
@@ -608,6 +806,18 @@ def check_adjusted_canaries(
 
 
 def _shares_verdict(name: str, kind: str, problem: str | None, ok_detail: str, strict: bool) -> CheckResult:
+    """주식수 검사의 판정 — 문제가 있으면 ``strict`` 에 따라 실패 또는 경고 통과.
+
+    Args:
+        name: 검사 이름.
+        kind: 결과 종류(:data:`KIND_LABEL` 키).
+        problem: 문제 설명, 없으면 ``None``.
+        ok_detail: 통과 때 상세.
+        strict: 참이면 문제를 실패로 본다.
+
+    Returns:
+        검사 결과.
+    """
     if problem is None:
         return CheckResult(name, True, ok_detail, kind)
     if strict:
@@ -620,7 +830,15 @@ def check_shares_canaries(
     *,
     strict: bool | None = None,
 ) -> list[CheckResult]:
-    """``observed``: (code, 기준일) → (본표 주식수, 처음 안 날). 없으면 (None, None). 모듈 docstring 6."""
+    """``observed``: (code, 기준일) → (본표 주식수, 처음 안 날). 없으면 (None, None). 모듈 docstring 6.
+
+    Args:
+        observed: ``fetch_shares_canaries`` 결과.
+        strict: 어긋남을 실패로 볼지. ``None`` 이면 ``SHARES_STRICT``.
+
+    Returns:
+        ``SHARES_CANARIES`` 순서의 검사 결과 리스트.
+    """
     strict = SHARES_STRICT if strict is None else strict
     out: list[CheckResult] = []
     for code, day, shares, known in SHARES_CANARIES:
@@ -642,7 +860,16 @@ def check_shares_missing(
     max_rate: float = SHARES_MISSING_MAX,
     strict: bool | None = None,
 ) -> list[CheckResult]:
-    """``by_year``: 연도 → (그 해 마지막 거래일 상장 종목 수, 주식수 행도 013 마커도 없는 수). 모듈 docstring 6."""
+    """``by_year``: 연도 → (그 해 마지막 거래일 상장 종목 수, 주식수 행도 013 마커도 없는 수). 모듈 docstring 6.
+
+    Args:
+        by_year: ``fetch_shares_missing`` 결과.
+        max_rate: 결측률 상한.
+        strict: 넘침을 실패로 볼지. ``None`` 이면 ``SHARES_STRICT``.
+
+    Returns:
+        연도 오름차순 검사 결과 리스트.
+    """
     strict = SHARES_STRICT if strict is None else strict
     out: list[CheckResult] = []
     for year, (total, missing) in sorted(by_year.items()):
@@ -661,6 +888,17 @@ def check_shares_missing(
 
 
 def _as_date(v: Any) -> dt.date:
+    """DB 날짜 값(date·datetime·문자열)을 ``date`` 로.
+
+    Args:
+        v: DB 값.
+
+    Returns:
+        날짜.
+
+    Raises:
+        ValueError: 문자열 앞 10자가 ISO 날짜가 아닐 때.
+    """
     if isinstance(v, dt.datetime):
         return v.date()
     if isinstance(v, dt.date):
@@ -669,15 +907,44 @@ def _as_date(v: Any) -> dt.date:
 
 
 def _as_datetime(v: Any) -> dt.datetime:
+    """DB 시각 값(datetime·문자열)을 ``datetime`` 으로.
+
+    Args:
+        v: DB 값.
+
+    Returns:
+        시각.
+
+    Raises:
+        ValueError: 문자열이 ISO 시각이 아닐 때.
+    """
     return v if isinstance(v, dt.datetime) else dt.datetime.fromisoformat(str(v))
 
 
 def _ts(day: dt.date, t: dt.time) -> str:
+    """쿼리 파라미터용 ``"YYYY-MM-DD HH:MM:SS"``.
+
+    Args:
+        day: 날짜.
+        t: 시각.
+
+    Returns:
+        시각 문자열.
+    """
     return f"{day.isoformat()} {t:%H:%M:%S}"
 
 
 def trading_days(con: Any, before: dt.date, n: int) -> list[dt.date]:
-    """``before`` 전의 최근 거래일 n 개(오름차순). 거래일 달력은 ``supply_demand`` 의 날짜다."""
+    """``before`` 전의 최근 거래일 n 개(오름차순). 거래일 달력은 ``supply_demand`` 의 날짜다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        before: 이 날 전(제외)부터 거슬러 센다.
+        n: 거래일 수.
+
+    Returns:
+        오름차순 거래일 리스트(이력이 모자라면 n 개보다 적다).
+    """
     out: list[dt.date] = []
     cursor = before
     for _ in range(n):
@@ -690,6 +957,15 @@ def trading_days(con: Any, before: dt.date, n: int) -> list[dt.date]:
 
 
 def fetch_bar_counts(con: Any, day: dt.date) -> dict[dt.time, int]:
+    """그날 ``minute_bars`` 의 분별 봉 수.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        day: 거래일.
+
+    Returns:
+        시각(분) → 봉 수.
+    """
     rows = storage.fetchall(
         con,
         "SELECT ts, COUNT(*) FROM minute_bars WHERE ts >= ? AND ts < ? GROUP BY ts",
@@ -703,7 +979,16 @@ def fetch_bar_counts(con: Any, day: dt.date) -> dict[dt.time, int]:
 
 
 def fetch_outside_codes(con: Any, day: dt.date, minutes: Iterable[dt.time]) -> int:
-    """창 밖 분(``minutes``)에 봉이 있는 서로 다른 종목 수."""
+    """창 밖 분(``minutes``)에 봉이 있는 서로 다른 종목 수.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        day: 거래일.
+        minutes: 창 밖 시각들.
+
+    Returns:
+        종목 수(``minutes`` 가 비면 0).
+    """
     stamps = [_ts(day, t) for t in sorted(minutes)]
     if not stamps:
         return 0
@@ -713,13 +998,31 @@ def fetch_outside_codes(con: Any, day: dt.date, minutes: Iterable[dt.time]) -> i
 
 
 def session_result(con: Any, day: dt.date) -> CheckResult:
+    """그날 분봉을 읽어 :func:`check_session` 을 돌린다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        day: 거래일.
+
+    Returns:
+        ``session <day>`` 검사 결과.
+    """
     counts = fetch_bar_counts(con, day)
     outside = outside_minutes(day, counts)
     return check_session(day, counts, fetch_outside_codes(con, day, outside) if outside else 0)
 
 
 def fetch_regular_close(con: Any, day: dt.date, window: tuple[dt.time, dt.time]) -> dict[str, float]:
-    """day 의 종목별 정규장 종가 = ``window``(:func:`close_bar_window`) 안 마지막 분봉 종가."""
+    """day 의 종목별 정규장 종가 = ``window``(:func:`close_bar_window`) 안 마지막 분봉 종가.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        day: 거래일.
+        window: 종가 봉을 찾을 ``(시작, 끝)`` 시각.
+
+    Returns:
+        종목 → 종가(원).
+    """
     lo, hi = window
     rows = storage.fetchall(
         con,
@@ -732,6 +1035,15 @@ def fetch_regular_close(con: Any, day: dt.date, window: tuple[dt.time, dt.time])
 
 
 def fetch_supply_rows(con: Any, day: dt.date) -> list[tuple[str, float | None, float | None]]:
+    """그날 키움 ``supply_demand`` 의 ``(code, close, flu_rt)``.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        day: 거래일.
+
+    Returns:
+        행 리스트.
+    """
     return storage.fetchall(
         con,
         "SELECT code, close, flu_rt FROM supply_demand WHERE date = ? AND source = 'kiwoom'",
@@ -740,13 +1052,29 @@ def fetch_supply_rows(con: Any, day: dt.date) -> list[tuple[str, float | None, f
 
 
 def fetch_canary_close(con: Any) -> float | None:
+    """``CANARY`` 칸의 ``daily_bars_raw`` 종가.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        종가, 행이 없으면 ``None``.
+    """
     code, day, _ = CANARY
     row = storage.fetchone(con, "SELECT close FROM daily_bars_raw WHERE code = ? AND date = ?", (code, day.isoformat()))
     return None if not row else row[0]
 
 
 def adjusted_vs_raw_result(con: Any, days: list[dt.date]) -> CheckResult:
-    """``days``: 오름차순 거래일 — 첫날은 직전 행 몫으로만 읽고 대조는 둘째 날부터 끝까지."""
+    """``days``: 오름차순 거래일 — 첫날은 직전 행 몫으로만 읽고 대조는 둘째 날부터 끝까지.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        days: 오름차순 거래일(2개 이상이어야 대조한다).
+
+    Returns:
+        ``adjusted_vs_raw`` 검사 결과(거래일이 모자라면 ``sample`` 실패).
+    """
     if len(days) < 2:
         return CheckResult("adjusted_vs_raw", False, f"대조할 거래일 부족({len(days)}일)", "sample")
     lo, first, last = days[0].isoformat(), days[1], days[-1]
@@ -774,7 +1102,14 @@ def adjusted_vs_raw_result(con: Any, days: list[dt.date]) -> CheckResult:
 
 
 def fetch_adjusted_canaries(con: Any) -> dict[tuple[str, dt.date], float | None]:
-    """카나리아 칸의 r_adj — 그 종목의 t 와 직전 조정주가 행(30일 안)으로."""
+    """카나리아 칸의 r_adj — 그 종목의 t 와 직전 조정주가 행(30일 안)으로.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        ``(code, t)`` → r_adj, 행이 모자라면 ``None``.
+    """
     out: dict[tuple[str, dt.date], float | None] = {}
     for code, day, _, _ in ADJUSTED_CANARIES:
         rows = storage.fetchall(
@@ -788,6 +1123,15 @@ def fetch_adjusted_canaries(con: Any) -> dict[tuple[str, dt.date], float | None]
 
 
 def _has_table(con: Any, table: str) -> bool:
+    """표가 있는가(Postgres ``to_regclass``, sqlite ``sqlite_master``).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        table: 표 이름.
+
+    Returns:
+        있으면 참.
+    """
     if storage._is_pg(con):
         row = storage.fetchone(con, "SELECT to_regclass(?)", (table,))
     else:
@@ -796,7 +1140,14 @@ def _has_table(con: Any, table: str) -> bool:
 
 
 def fetch_shares_canaries(con: Any) -> dict[tuple[str, dt.date], tuple[int | None, dt.date | None]]:
-    """카나리아 칸의 (본표 주식수, 처음 안 날 = 본표 도장·옆 표 첫 공시 중 이른 쪽). 옆 표(039)가 아직 없으면 본표만."""
+    """카나리아 칸의 (본표 주식수, 처음 안 날 = 본표 도장·옆 표 첫 공시 중 이른 쪽). 옆 표(039)가 아직 없으면 본표만.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        ``(code, 기준일)`` → ``(주식수, 처음 안 날)`` — 없는 값은 ``None``.
+    """
     side = _has_table(con, "shares_original_filing")
     out: dict[tuple[str, dt.date], tuple[int | None, dt.date | None]] = {}
     for code, day, _, _ in SHARES_CANARIES:
@@ -817,7 +1168,16 @@ def fetch_shares_canaries(con: Any) -> dict[tuple[str, dt.date], tuple[int | Non
 
 
 def fetch_shares_missing(con: Any, first_year: int, last_year: int) -> dict[int, tuple[int, int]]:
-    """해마다 마지막 거래일 하루만 본다(``daily_bars`` 전체를 매일 훑지 않는다). ``stocks`` = 상장 마스터."""
+    """해마다 마지막 거래일 하루만 본다(``daily_bars`` 전체를 매일 훑지 않는다). ``stocks`` = 상장 마스터.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        first_year: 첫 해.
+        last_year: 끝 해(포함).
+
+    Returns:
+        연도 → ``(상장 종목 수, 결측 수)`` — 그 해 거래일이 없으면 ``(0, 0)``.
+    """
     out: dict[int, tuple[int, int]] = {}
     for year in range(first_year, last_year + 1):
         row = storage.fetchone(con, "SELECT MAX(date) FROM daily_bars WHERE date <= ? AND date >= ?",
@@ -844,6 +1204,13 @@ def run_checks(con: Any, asof: dt.date) -> list[CheckResult]:
 
     T-1 세션도 보는 이유: 06:30 에 T 의 애프터마켓 봉은 ~13% 만 적재돼 있다(모듈 docstring) — T-1 은 다 있다.
     조정주가 대조가 T 를 빼는 이유: T 의 원주가는 19:00 스냅숏이다(모듈 docstring 4).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        asof: 이 날 전 마지막 거래일을 본다.
+
+    Returns:
+        검사 결과 리스트(거래일이 2개 미만이면 ``sample`` 실패 하나).
     """
     days = trading_days(con, asof, ADJ_WINDOW_DAYS + 2)
     if len(days) < 2:
@@ -866,6 +1233,14 @@ def run_checks(con: Any, asof: dt.date) -> list[CheckResult]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 진입점 — 검사를 돌려 결과를 한 줄씩 찍는다(이 출력이 Airflow 로그 계약이다).
+
+    Args:
+        argv: 명령줄 인자. ``None`` 이면 ``sys.argv``.
+
+    Returns:
+        종료 코드 — 0 통과, ``EXIT_DATA_FAIL`` 데이터 실패, ``EXIT_CONNECT_FAIL`` 접속·조회 실패.
+    """
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", help=f"sqlite 경로(테스트용). 없으면 환경변수 {DSN_ENV} 의 DSN — DSN 은 명령줄로 받지 않는다(ps 노출)")
     ap.add_argument("--asof", type=dt.date.fromisoformat, default=None,

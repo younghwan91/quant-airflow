@@ -14,6 +14,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -34,7 +35,12 @@ UNIVERSE = [
 ]
 
 
-def build(con) -> None:
+def build(con: Any) -> None:
+    """합성 ``UNIVERSE`` 를 ``stocks``·``delisted_stocks``·``daily_bars`` 에 적재한다.
+
+    Args:
+        con: ``collectors.storage.connect()`` 가 연 sqlite 연결.
+    """
     for code, name, p0, last_date, p1, delisted in UNIVERSE:
         if delisted:
             con.execute("INSERT INTO delisted_stocks(code, name, market, last_trade_date) "
@@ -48,7 +54,16 @@ def build(con) -> None:
     con.commit()
 
 
-def mean_return(con, codes: list[str]) -> float:
+def mean_return(con: Any, codes: list[str]) -> float:
+    """종목별 첫 종가 → 마지막 종가 수익률의 동일가중 평균.
+
+    Args:
+        con: sqlite 연결.
+        codes: 평균에 넣을 종목코드들(비어 있으면 안 된다).
+
+    Returns:
+        평균 수익률(0.1 = +10%).
+    """
     rets = []
     for code in codes:
         closes = [r[0] for r in con.execute(
@@ -58,6 +73,7 @@ def mean_return(con, codes: list[str]) -> float:
 
 
 def main() -> None:
+    """임시 sqlite 에 합성 데이터를 넣고 두 유니버스의 수익률 차이를 출력한다."""
     with tempfile.TemporaryDirectory() as tmp:
         con = connect(Path(tmp) / "demo.db")
         build(con)

@@ -36,6 +36,7 @@ import traceback
 import zipfile
 from collections import Counter
 from pathlib import Path
+from typing import Any, TextIO
 
 from . import dart_doc as dd
 
@@ -62,17 +63,42 @@ class DartBudget(RuntimeError):
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    """임시 파일에 쓰고 rename — 같은 캐시를 여러 프로세스(키 3개 병렬)가 써도 반쯤 쓴 파일을 읽지 않는다."""
+    """임시 파일에 쓰고 rename — 같은 캐시를 여러 프로세스(키 3개 병렬)가 써도 반쯤 쓴 파일을 읽지 않는다.
+
+    Args:
+        path: 최종 경로.
+        data: 쓸 바이트.
+    """
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
 
 
 class Dart:  # pragma: no cover — 네트워크
-    """list.json·document.xml 디스크 캐시 + 호출 수 계수. 키 값은 어디에도 찍지 않는다."""
+    """list.json·document.xml 디스크 캐시 + 호출 수 계수. 키 값은 어디에도 찍지 않는다.
+
+    Attributes:
+        key: DART API 키(출력 금지).
+        cache: 캐시 디렉터리.
+        calls: 이 프로세스의 호출 수.
+        retries: 요청당 재시도 횟수.
+        pause: 성공 응답 뒤 쉬는 초.
+        max_calls: 이 키의 하루 호출 상한(``None`` = 없음).
+        today: 이 키의 오늘 누적 호출 수(카운터 파일에서 이어 받는다).
+    """
 
     def __init__(self, key: str, cache: Path, *, retries: int = 4, pause: float = 0.12,
                  key_name: str = "", max_calls: int | None = None) -> None:
+        """캐시 디렉터리를 만들고 오늘 호출 카운터를 읽어 온다.
+
+        Args:
+            key: DART API 키.
+            cache: 캐시 디렉터리(없으면 만든다).
+            retries: 요청당 재시도 횟수.
+            pause: 성공 응답 뒤 쉬는 초.
+            key_name: 카운터 파일 이름에 쓸 키 환경변수 이름(값이 아니다).
+            max_calls: 이 키의 하루 호출 상한.
+        """
         self.key, self.cache, self.calls, self.retries, self.pause = key, cache, 0, retries, pause
         self.max_calls = max_calls
         cache.mkdir(parents=True, exist_ok=True)
@@ -81,6 +107,11 @@ class Dart:  # pragma: no cover — 네트워크
         self.today = int(self._counter.read_text() or 0) if self._counter.exists() else 0
 
     def _tick(self) -> None:
+        """호출 하나를 센다. 50회마다 카운터를 디스크에 남긴다.
+
+        Raises:
+            DartBudget: 오늘 호출 수가 ``max_calls`` 에 닿았을 때(카운터를 먼저 남긴다).
+        """
         if self.max_calls is not None and self.today >= self.max_calls:
             self.flush()
             raise DartBudget(f"오늘 {self.today}회 — 상한 {self.max_calls}")
@@ -90,9 +121,23 @@ class Dart:  # pragma: no cover — 네트워크
             self.flush()
 
     def flush(self) -> None:
+        """오늘 호출 수를 카운터 파일에 쓴다."""
         atomic_write(self._counter, str(self.today).encode())
 
     def _get(self, path: str, **params: str) -> bytes:
+        """DART API GET — 네트워크 오류·5xx 는 지수 대기로 재시도한다.
+
+        Args:
+            path: ``list.json`` 같은 API 경로.
+            **params: 쿼리 파라미터(``crtfc_key`` 는 자동으로 붙는다).
+
+        Returns:
+            응답 본문(5xx 가 아닌 첫 응답).
+
+        Raises:
+            DartBudget: 호출 상한에 닿았을 때.
+            DartTransient: 재시도를 다 써도 실패했을 때.
+        """
         import requests
 
         last = ""
@@ -112,10 +157,32 @@ class Dart:  # pragma: no cover — 네트워크
 
     @staticmethod
     def _status(body: bytes) -> str | None:
+        """JSON·XML 응답 머리(600바이트)에서 DART ``status`` 코드를 뽑는다.
+
+        Args:
+            body: 응답 본문.
+
+        Returns:
+            ``'000'``·``'013'`` 같은 상태 코드, 없으면 ``None``.
+        """
         m = re.search(rb'"status"\s*:\s*"(\d+)"|<status>(\d+)</status>', body[:600])
         return (m.group(1) or m.group(2)).decode() if m else None
 
     def _json(self, path: str, **params: str) -> dict:
+        """JSON API 호출 — 일시 상태(800/900/901·JSON 아님)는 재시도한다.
+
+        Args:
+            path: API 경로.
+            **params: 쿼리 파라미터.
+
+        Returns:
+            파싱한 응답 dict(``000``·``013`` 등 일시 오류가 아닌 상태).
+
+        Raises:
+            DartQuota: 020(일한도).
+            DartTransient: 재시도를 다 써도 일시 상태일 때.
+            DartBudget: 호출 상한에 닿았을 때.
+        """
         for attempt in range(self.retries):
             body = self._get(path, **params)
             try:
@@ -132,6 +199,14 @@ class Dart:  # pragma: no cover — 네트워크
         raise DartTransient(f"{path}: status {st}")
 
     def corp_rows(self) -> list[dict]:
+        """corpCode.xml 전체(캐시 ``corpCode.json``)를 읽는다.
+
+        Returns:
+            ``corp_code``·``corp_name``·``stock_code``·``modify_date`` dict 목록.
+
+        Raises:
+            RuntimeError: corpCode 응답이 비었을 때.
+        """
         p = self.cache / "corpCode.json"
         if not p.exists():
             import xml.etree.ElementTree as ET
@@ -146,6 +221,19 @@ class Dart:  # pragma: no cover — 네트워크
         return json.loads(p.read_text())
 
     def filings(self, corp: str, bgn: str, end: str) -> list[dict]:
+        """한 법인의 정기공시(``pblntf_ty=A``) 목록 — 전 페이지를 받아 캐시한다.
+
+        Args:
+            corp: DART 고유번호.
+            bgn: 시작일 ``YYYYMMDD``.
+            end: 끝일 ``YYYYMMDD``.
+
+        Returns:
+            ``list.json`` 항목 목록(013 조회 결과 없음이면 빈 목록).
+
+        Raises:
+            RuntimeError: ``000``·``013`` 이 아닌 상태일 때.
+        """
         p = self.cache / f"list_{corp}_{bgn}_{end}.json"
         if p.exists():
             return json.loads(p.read_text())
@@ -166,6 +254,18 @@ class Dart:  # pragma: no cover — 네트워크
         return items
 
     def document(self, rcept_no: str) -> bytes | None:
+        """공시 원문 zip — 캐시에 있으면 그것, '문서 없음'(013/014)이 확실하면 ``.missing`` 으로 남긴다.
+
+        Args:
+            rcept_no: 접수번호.
+
+        Returns:
+            원문 zip 바이트, 문서가 없으면 ``None``.
+
+        Raises:
+            DartQuota: 020(일한도).
+            DartTransient: 재시도를 다 써도 zip 도 '문서 없음'도 아닐 때.
+        """
         p = self.cache / f"doc_{rcept_no}.zip"
         miss = self.cache / f"doc_{rcept_no}.missing"
         if p.exists():
@@ -191,15 +291,38 @@ class Dart:  # pragma: no cover — 네트워크
 
 
 def list_window(years: list[int]) -> tuple[str, str]:
-    """list.json 조회 창 — 명령마다 같은 캐시 파일을 쓰도록 2007-01-01 ~ 2017-06-30 을 기본으로 잡고 필요하면 넓힌다."""
+    """list.json 조회 창 — 명령마다 같은 캐시 파일을 쓰도록 2007-01-01 ~ 2017-06-30 을 기본으로 잡고 필요하면 넓힌다.
+
+    Args:
+        years: 대상 사업연도들.
+
+    Returns:
+        ``(bgn_de, end_de)`` — 둘 다 ``YYYYMMDD``.
+    """
     return f"{min(2007, min(years))}0101", f"{max(2016, max(years)) + 1}0630"
 
 
 def _codes(arg: str) -> list[str]:
+    """``--codes`` 인자 → 종목코드 목록.
+
+    Args:
+        arg: 쉼표 구분 코드, 또는 ``@파일``(공백 구분 코드 목록).
+
+    Returns:
+        종목코드 목록.
+    """
     return Path(arg[1:]).read_text().split() if arg.startswith("@") else arg.split(",")
 
 
 def _years(arg: str) -> list[int]:
+    """``--years`` 인자 → 연도 목록.
+
+    Args:
+        arg: ``2007-2015`` 범위 또는 쉼표 구분 연도.
+
+    Returns:
+        연도 목록(범위는 양끝 포함).
+    """
     if "-" in arg:
         a, b = arg.split("-")
         return list(range(int(a), int(b) + 1))
@@ -207,6 +330,17 @@ def _years(arg: str) -> list[int]:
 
 
 def _dart(a: argparse.Namespace) -> Dart:  # pragma: no cover
+    """CLI 인자로 :class:`Dart` 클라이언트를 만든다.
+
+    Args:
+        a: ``key_env``·``cache``·(선택) ``max_calls`` 를 가진 인자.
+
+    Returns:
+        DART 클라이언트.
+
+    Raises:
+        KeyError: ``key_env`` 환경변수가 없을 때.
+    """
     return Dart(os.environ[a.key_env], Path(a.cache).expanduser(), key_name=a.key_env,
                 max_calls=getattr(a, "max_calls", None))
 
@@ -220,6 +354,13 @@ def corp_map(rows: list[dict], mapping: dict[str, dict] | None) -> dict[str, lis
 
     확인되지 않은 매핑(``stock_code_unconfirmed`` 등)은 **빼낸다** — corpCode 의 현재 주인이 코드를 재사용한
     다른 회사면 그 회사 실적이 붙는다(2026-10-13 재리뷰).
+
+    Args:
+        rows: corpCode 행들.
+        mapping: map-delisted 결과(종목코드 → ``corp_code``·``status`` …). 없으면 ``None``.
+
+    Returns:
+        종목코드 → DART 고유번호 목록.
     """
     out: dict[str, list[str]] = {}
     for r in rows:
@@ -234,6 +375,15 @@ def corp_map(rows: list[dict], mapping: dict[str, dict] | None) -> dict[str, lis
 
 
 def _corp_map(dart: Dart, map_path: str | None) -> dict[str, list[str]]:  # pragma: no cover
+    """corpCode 와 (있으면) map-delisted 파일로 :func:`corp_map` 을 만든다.
+
+    Args:
+        dart: DART 클라이언트.
+        map_path: map-delisted 결과 JSON 경로.
+
+    Returns:
+        종목코드 → DART 고유번호 목록.
+    """
     return corp_map(dart.corp_rows(), json.loads(Path(map_path).read_text()) if map_path else None)
 
 
@@ -241,6 +391,16 @@ def read_jsonl(path: Path, *, repair: bool = True) -> list[dict]:
     """종목 단위 jsonl — 마지막 줄이 쓰다 잘렸으면(중단) 그 줄을 버리고, ``repair`` 면 파일도 거기까지로 줄인다.
 
     다른 프로세스가 쓰고 있는 파일(운영 run_*.jsonl)을 읽을 때는 ``repair=False`` — 읽기만 한다.
+
+    Args:
+        path: jsonl 경로(없으면 빈 목록).
+        repair: 잘린 마지막 줄을 파일에서도 지울지.
+
+    Returns:
+        종목 단위 dict 목록.
+
+    Raises:
+        ValueError: 마지막 줄이 아닌 곳에 JSON 이 깨진 줄이 있을 때(그대로 올린다).
     """
     if not path.exists():
         return []
@@ -264,7 +424,14 @@ def read_jsonl(path: Path, *, repair: bool = True) -> list[dict]:
 #: 와 다르다: 합격 바는 earnings 와의 **일치율**이고, 이 하한은 받은 보고서 중 값을 낸 **산출률**이다.
 def code_status(r: dict) -> str:
     """종목 단위 결과: ``non_dec``(12월 결산 아님 — 알려진 비커버리지)·``no_map``(고유번호 없음)·
-    ``no_filing``(고유번호는 있는데 창 안 정기보고서 없음)·``ok``(값 하나 이상)·``parse_fail``(보고서는 있는데 값 없음)."""
+    ``no_filing``(고유번호는 있는데 창 안 정기보고서 없음)·``ok``(값 하나 이상)·``parse_fail``(보고서는 있는데 값 없음).
+
+    Args:
+        r: jsonl 의 종목 단위 결과.
+
+    Returns:
+        위 다섯 상태 중 하나.
+    """
     err = r.get("error")
     if err == "no_dec_fye_filing":
         return "non_dec"
@@ -279,6 +446,13 @@ def yield_report(rows: list[dict]) -> dict:
     - 연도별: 그해 보고서가 있는 분기 중 netinc 를 낸(어느 판에서든) 비율. 보고서가 0건인 연도도 실패다.
     - 종목별(:func:`code_status`): 하한 분모 = ok + parse_fail + no_map + no_filing. 12월 결산이 아닌 종목(non_dec)은
       파서가 일부러 다루지 않는 **알려진 비커버리지**라 분모에서 빼고 따로 센다. no_map·no_filing 은 진짜 구멍이라 남긴다.
+
+    Args:
+        rows: jsonl 의 종목 단위 결과 전부.
+
+    Returns:
+        ``codes``·``code_<상태>``·``parse_errors``·``y<연도>_filings``·``y<연도>_with_value``·
+        ``y<연도>_original_missing`` 집계.
     """
     st: Counter = Counter()
     for r in rows:
@@ -294,6 +468,16 @@ def yield_report(rows: list[dict]) -> dict:
 
 
 def yield_failures(st: dict, years: list[int], floor: float) -> list[str]:
+    """산출률이 하한을 밑도는 연도·종목 집계를 사람이 읽을 문장으로.
+
+    Args:
+        st: :func:`yield_report` 결과.
+        years: 검사할 연도들(보고서 0건인 연도도 실패).
+        floor: 하한 비율(예: 0.9).
+
+    Returns:
+        미달 항목 설명 목록(비면 통과).
+    """
     bad = []
     for y in years:
         n, v = st.get(f"y{y}_filings", 0), st.get(f"y{y}_with_value", 0)
@@ -312,7 +496,30 @@ def yield_failures(st: dict, years: list[int], floor: float) -> list[str]:
 
 
 def _process_code(dart: Dart, corp: dict[str, list[str]], code: str, years: list[int], bgn: str, end: str,
-                  corrections: bool, stats: Counter, fe) -> dict:  # pragma: no cover — 네트워크
+                  corrections: bool, stats: Counter, fe: TextIO) -> dict:  # pragma: no cover — 네트워크
+    """한 종목의 정기보고서를 받아 파싱하고 적재 레코드를 만든다.
+
+    문서 하나의 파싱 예외는 격리해 ``fe`` 에 트레이스백을 남기고 센다.
+
+    Args:
+        dart: DART 클라이언트.
+        corp: 종목코드 → DART 고유번호 목록.
+        code: 종목코드.
+        years: 대상 사업연도.
+        bgn: list.json 창 시작 ``YYYYMMDD``.
+        end: list.json 창 끝 ``YYYYMMDD``.
+        corrections: 정정본도 받아 따로 레코드로 낼지.
+        stats: 실행 집계(제자리에서 더한다).
+        fe: 파싱 오류 로그 파일.
+
+    Returns:
+        jsonl 한 줄 — ``code``·``filings``·``records``·``parse_errors``·``error``.
+
+    Raises:
+        DartBudget: 호출 상한에 닿았을 때.
+        DartQuota: 020(일한도).
+        DartTransient: 재시도로도 안 된 일시 오류.
+    """
     items = [it for cp in corp.get(code, []) for it in dart.filings(cp, bgn, end)]
     filings = {p: f for p, f in dd.select_filings(items).items() if int(p[:4]) in years}
     reports: dict[str, list[dd.ReportResult]] = {}
@@ -347,7 +554,14 @@ def _process_code(dart: Dart, corp: dict[str, list[str]], code: str, years: list
 
 def run(a: argparse.Namespace) -> int:  # pragma: no cover — 네트워크
     """종목 단위 jsonl 에 이어 쓴다. 상한(``--max-calls``)·일한도(020)에 닿으면 그 종목은 쓰지 않고 멈춘다(종료 3)
-    — 다음 날 같은 명령이 이어받는다(받은 원문은 캐시에 남아 있어 그 종목도 다시 부르는 수가 적다)."""
+    — 다음 날 같은 명령이 이어받는다(받은 원문은 캐시에 남아 있어 그 종목도 다시 부르는 수가 적다).
+
+    Args:
+        a: ``run`` 하위 명령 인자.
+
+    Returns:
+        종료코드 — 0 정상, 1 산출률 하한 미달, 3 상한·일한도로 멈춤.
+    """
     years = _years(a.years)
     dart = _dart(a)
     corp = _corp_map(dart, a.map)
@@ -392,6 +606,14 @@ def run(a: argparse.Namespace) -> int:  # pragma: no cover — 네트워크
 
 
 def compare(a: argparse.Namespace) -> int:  # pragma: no cover — DB
+    """run 결과를 ``earnings``(2015~2016 netinc)·``shares_outstanding_history``(dart)와 대조해 일치율을 찍는다.
+
+    Args:
+        a: ``compare`` 하위 명령 인자(``jsonl``).
+
+    Returns:
+        언제나 0.
+    """
     import psycopg2
 
     rows = [json.loads(x) for x in Path(a.jsonl).read_text().splitlines() if x.strip()]
@@ -446,11 +668,26 @@ def compare(a: argparse.Namespace) -> int:  # pragma: no cover — DB
 # --------------------------------------------------------------------------- map-delisted: 폐지 종목 → 고유번호
 
 
-def _delisted_targets(cur) -> dict[str, dict]:  # pragma: no cover — DB
-    """폐지 종목(6자리 숫자 코드) → 이름들·거래 연도(daily_bars_delisted_naver)·폐지 연도(kind_delistings)."""
+def _delisted_targets(cur: Any) -> dict[str, dict]:  # pragma: no cover — DB
+    """폐지 종목(6자리 숫자 코드) → 이름들·거래 연도(daily_bars_delisted_naver)·폐지 연도(kind_delistings).
+
+    Args:
+        cur: psycopg2 커서.
+
+    Returns:
+        종목코드 → ``{"names": [...], "years": {...}, "delist_year": int | None}``.
+    """
     t: dict[str, dict] = {}
 
     def get(code: str) -> dict:
+        """종목의 항목을 꺼낸다(없으면 빈 항목을 만들어 넣는다).
+
+        Args:
+            code: 종목코드.
+
+        Returns:
+            그 종목의 항목 dict.
+        """
         return t.setdefault(code, {"names": [], "years": set(), "delist_year": None})
 
     cur.execute("SELECT code, name FROM delisted_stocks WHERE code ~ '^[0-9]{6}$'")
@@ -469,6 +706,17 @@ def _delisted_targets(cur) -> dict[str, dict]:  # pragma: no cover — DB
 
 
 def map_delisted(a: argparse.Namespace) -> int:  # pragma: no cover — 네트워크·DB
+    """폐지 종목 → DART 고유번호 매핑을 만들어 ``--out`` JSON 으로 쓴다.
+
+    corpCode 의 stock_code 가 있으면 그것(거래하던 해 정기보고서로 재사용 여부 확인), 우선주·신주는
+    보통주 매핑을 따르고, 나머지는 같은 이름 법인 후보를 :func:`dart_doc.resolve_delisted` 로 확인한다.
+
+    Args:
+        a: ``map-delisted`` 하위 명령 인자.
+
+    Returns:
+        언제나 0.
+    """
     import psycopg2
 
     dart = _dart(a)
@@ -536,7 +784,16 @@ def map_delisted(a: argparse.Namespace) -> int:  # pragma: no cover — 네트�
 
 
 def record_row(code: str, rec: dict, *, pg: bool) -> tuple:
-    """build_records 레코드 → ``storage.EARNINGS_DART_DOC_COLS`` 순서 튜플. prior 열은 jsonl 에 있으면 넣고 없으면 NULL."""
+    """build_records 레코드 → ``storage.EARNINGS_DART_DOC_COLS`` 순서 튜플. prior 열은 jsonl 에 있으면 넣고 없으면 NULL.
+
+    Args:
+        code: 종목코드.
+        rec: :func:`dart_doc.build_records` 레코드.
+        pg: Postgres 로 넣는지 — 불리언·JSONB·TEXT[] 를 그대로, 아니면 0/1·JSON 문자열.
+
+    Returns:
+        ``EARNINGS_DART_DOC_COLS`` 순서의 값 튜플.
+    """
     from .storage import EARNINGS_DART_DOC_COLS
 
     sh = rec.get("shares") or {}
@@ -557,8 +814,20 @@ def record_row(code: str, rec: dict, *, pg: bool) -> tuple:
                  for c in EARNINGS_DART_DOC_COLS)
 
 
-def load_rows(con, rows: list[dict], *, page: int = 5000) -> int:
-    """jsonl 행들 → ``earnings_dart_doc`` upsert. 0건이면 예외(§5). 같은 PK 는 접수번호가 늦은 행이 남는다."""
+def load_rows(con: Any, rows: list[dict], *, page: int = 5000) -> int:
+    """jsonl 행들 → ``earnings_dart_doc`` upsert. 0건이면 예외(§5). 같은 PK 는 접수번호가 늦은 행이 남는다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        rows: jsonl 의 종목 단위 결과.
+        page: upsert 한 번에 넘길 레코드 수.
+
+    Returns:
+        기록한 행 수.
+
+    Raises:
+        RuntimeError: 적재할 레코드가 0건일 때.
+    """
     from .storage import _is_pg, upsert_earnings_dart_doc
 
     pg = _is_pg(con)
@@ -572,6 +841,17 @@ def load_rows(con, rows: list[dict], *, page: int = 5000) -> int:
 
 
 def load(a: argparse.Namespace) -> int:  # pragma: no cover — DB (테스트는 load_rows 로)
+    """jsonl 들을 읽어 연도별 레코드 수를 찍고, ``--dry-run`` 이 아니면 ``earnings_dart_doc`` 에 적재한다.
+
+    Args:
+        a: ``load`` 하위 명령 인자.
+
+    Returns:
+        언제나 0.
+
+    Raises:
+        RuntimeError: 적재할 레코드가 0건일 때.
+    """
     rows = [r for p in a.jsonl for r in read_jsonl(Path(p))]
     by: Counter = Counter()
     for r in rows:
@@ -607,6 +887,13 @@ def reparse_prior_rows(rows: list[dict], cache: Path) -> tuple[list[dict], Count
     종목마다 레코드에 있는 판(원본·정정)을 모두 다시 파싱해 ``build_records`` 를 돌린다 — 전년 동기 값은 그 분기
     값과 같은 기준·같은 표의 비교 열이라, 당기 값의 기준·차분 여부를 다시 계산해야 맞출 수 있다. 다시 만든 당기
     netinc 가 jsonl 과 다르면 ``netinc_drift`` 로 센다(파서가 바뀐 경우 — 그 레코드도 그대로 낸다).
+
+    Args:
+        rows: jsonl 의 종목 단위 결과.
+        cache: 원문 캐시 디렉터리.
+
+    Returns:
+        ``(종목별 PK + 전년 동기 열 목록, 집계)``.
     """
     st: Counter = Counter()
     out: list[dict] = []
@@ -644,6 +931,17 @@ def reparse_prior_rows(rows: list[dict], cache: Path) -> tuple[list[dict], Count
 
 
 def reparse_prior(a: argparse.Namespace) -> int:  # pragma: no cover — 캐시·DB
+    """캐시 원문으로 전년 동기 열을 다시 만들어 ``--out`` 에 쓰고, ``--update`` 면 DB 에 반영한다.
+
+    Args:
+        a: ``reparse-prior`` 하위 명령 인자.
+
+    Returns:
+        언제나 0.
+
+    Raises:
+        RuntimeError: 전년 동기 열을 만든 레코드가 0건일 때.
+    """
     cache = Path(a.cache).expanduser()
     rows = [r for p in a.jsonl for r in read_jsonl(Path(p), repair=False)]  # 운영 run_*.jsonl 은 읽기만
     out, st = reparse_prior_rows(rows, cache)
@@ -667,8 +965,21 @@ def reparse_prior(a: argparse.Namespace) -> int:  # pragma: no cover — 캐시�
     return 0
 
 
-def update_prior(con, out: list[dict]) -> int:
-    """``earnings_dart_doc`` 의 전년 동기 열만 PK 로 UPDATE(당기 열은 건드리지 않는다). 0행이면 예외."""
+def update_prior(con: Any, out: list[dict]) -> int:
+    """``earnings_dart_doc`` 의 전년 동기 열만 PK 로 UPDATE(당기 열은 건드리지 않는다). 0행이면 예외.
+
+    커밋은 하지 않는다 — 호출부가 정한다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        out: :func:`reparse_prior_rows` 의 첫 결과.
+
+    Returns:
+        갱신한 행 수.
+
+    Raises:
+        RuntimeError: 갱신된 행이 0일 때.
+    """
     from .storage import _is_pg
 
     ph = "%s" if _is_pg(con) else "?"
@@ -697,6 +1008,15 @@ def targets(a: argparse.Namespace) -> int:  # pragma: no cover — 네트워크�
     - 폐지(``daily_bars_delisted_naver`` 2007~2015 거래 ∪ map-delisted 의 in_window): 보통주(끝자리 0)만.
       펀드처럼 거래하던 해에 정기보고서가 없다고 확인된 것(``stock_code_unconfirmed``)은 실적 대상이 아니라 뺀다.
       매핑이 안 된 종목은 **넣는다** — run 이 no_map(진짜 구멍)으로 센다.
+
+    Args:
+        a: ``targets`` 하위 명령 인자.
+
+    Returns:
+        종료코드 — 0 정상, 3 상한·일한도로 멈춤.
+
+    Raises:
+        RuntimeError: 대상이 0종목일 때.
     """
     import psycopg2
 
@@ -766,6 +1086,12 @@ def coverage(a: argparse.Namespace) -> int:  # pragma: no cover — DB·캐시
     열: 분모·실적 있는 종목(비율, 우선주는 보통주 실적이 있으면 있음)·알려진 비커버리지(12월 결산 아님·외국 기업 9xxxxx·
     매핑 없음·보고서 없음)를 뺀 비율·12월 결산 아님 종목·그 종목-일 비중·미실행(list 캐시 없음).
     12월 결산 여부·보고서 유무는 run 이 쓴 list.json 캐시(사업보고서 기준월)로 본다.
+
+    Args:
+        a: ``coverage`` 하위 명령 인자.
+
+    Returns:
+        언제나 0.
     """
     import psycopg2
 
@@ -808,6 +1134,14 @@ def coverage(a: argparse.Namespace) -> int:  # pragma: no cover — DB·캐시
         con.close()
 
     def fye(code: str) -> tuple[set[int], set[int]] | None:
+        """list.json 캐시로 그 종목의 (12월 결산 분기가 있는 연도, 정기보고서가 있는 연도).
+
+        Args:
+            code: 종목코드.
+
+        Returns:
+            두 연도 집합, 고유번호 하나라도 캐시가 없으면(미실행) ``None``.
+        """
         items: list[dict] = []
         for cp in corp.get(code, []):
             p = cache / f"list_{cp}_{bgn}_{end}.json"
@@ -860,11 +1194,24 @@ def coverage(a: argparse.Namespace) -> int:  # pragma: no cover — DB·캐시
 
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover
+    """CLI 진입점 — 하위 명령을 고르고 그 함수의 종료코드를 돌려준다.
+
+    Args:
+        argv: 인자 목록. ``None`` 이면 ``sys.argv[1:]``.
+
+    Returns:
+        하위 명령의 종료코드.
+    """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
+        """DART 를 부르는 하위 명령 공통 인자(캐시·키 환경변수·매핑·호출 상한)를 붙인다.
+
+        Args:
+            p: 하위 명령 파서.
+        """
         p.add_argument("--cache", default=str(DEFAULT_CACHE), help="원문·list.json 캐시(레포 밖 디스크)")
         p.add_argument("--key-env", default="DART_API_KEY_3", help="키를 담은 환경변수 이름(값은 출력하지 않는다)")
         p.add_argument("--map", help="map-delisted 결과 — 폐지 종목 고유번호")
