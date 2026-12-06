@@ -82,7 +82,7 @@ kr_quant(TimescaleDB) 수집·운영 레포. 다른 레포(swing-it·scalp-it·d
   던지고, 매일 rows=0 은 장애로 본다.
 - **실행 0회는 실패로 안 잡힌다**(paused·스케줄 누락). "고쳤다" 전에 그 DAG 가 실제로 돌았는지(`~/git/quant-airflow/logs/dag_id=<name>/`)
   와 대상 테이블 `max(date)` 가 움직였는지 본다.
-- 헬스체크 커버리지는 daily_bars·supply_demand·credit_balance·sector_index·shares·short_selling 뿐 — `earnings`·`consensus`
+- 헬스체크 커버리지는 daily_bars·supply_demand·credit_balance·sector_index·shares·short_selling·consensus(신선도·행 수) 뿐 — `earnings`
   실패는 태스크 상태로만 잡힌다. 같은 응답이면 같은 곳에서 터지는 실패(`CardinalityViolation` 류, 4e2de05)는
   재시도로 안 낫는다 — 원인을 고친다.
 

@@ -37,6 +37,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Protocol
+from zoneinfo import ZoneInfo
 
 from .storage import execute, fetchall, upsert_news_judgments
 
@@ -73,6 +74,21 @@ STALE_LOOKBACK_DAYS = 7
 #: 그렇다고 정확히 "오늘"만 보면 직전 실행이 놓친 항목(수집 지연·재시작)을
 #: 영영 못 줍는다 — 며칠치 여유만 둔다(전체 이력 대비 무시할 만한 폭).
 PENDING_LOOKBACK_DAYS = 3
+
+#: knowledge_date·창 계산의 기준 시계. Airflow 컨테이너에는 TZ 가 없어 naive `datetime.now()` 는
+#: UTC 다 — 08:45 KST 장전 실행의 UTC 날짜는 **전날**이라 knowledge_date 가 하루 일러지는
+#: lookahead 였다(감사 C-01). 컴포즈에 TZ 를 넣으면 모든 수집기 시계가 함께 움직이므로(§1)
+#: 여기서 명시적으로 KST 를 쓴다.
+KST = ZoneInfo("Asia/Seoul")
+
+
+def _kst_today(now: datetime | None = None) -> str:
+    """KST 기준 오늘(``YYYYMMDD``). ``now`` 가 naive 면 UTC 로 본다(컨테이너 시계)."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(KST).strftime("%Y%m%d")
 
 
 @dataclass(frozen=True)
@@ -425,7 +441,7 @@ def collect(
     못 본다 — 같은 날 같은 종목의 재탕은 ``is_stale_repeat`` 로 덜 잡힌다. 이전 실행들의
     판단은 그대로 보인다.
     """
-    today = today or datetime.now().strftime("%Y%m%d")
+    today = today or _kst_today()
     today_dt = datetime.strptime(today, "%Y%m%d")
     cutoff = (today_dt - timedelta(days=STALE_LOOKBACK_DAYS)).strftime("%Y%m%d")
     # 새로 들어오는 항목만 판단한다(스펙 "백필 범위") — since는 published_at(ISO datetime

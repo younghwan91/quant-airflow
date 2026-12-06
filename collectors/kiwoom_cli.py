@@ -74,6 +74,10 @@ def build_universe(api: Any, con: Any, args: argparse.Namespace) -> list[dict]:
     stocks = fetch_stock_list(api, markets)
     if not getattr(args, "all_kinds", False):
         stocks = [s for s in stocks if is_common_stock(s)]
+    if not stocks:
+        # fetch_stock_list 는 시장별 빈 응답에서 이미 던진다. 여기 닿는 건 응답은 왔는데
+        # 보통주가 하나도 없는 경우 — 필드 이름(marketName 등)이 바뀐 레이아웃 변경이다(감사 H-02).
+        raise RuntimeError(f"수집 대상 종목 0건 (markets={markets}) — 빈 유니버스를 성공으로 넘기지 않는다")
     if args.limit:
         stocks = stocks[: args.limit]
     upsert_stocks(con, stocks)
@@ -92,3 +96,36 @@ def print_banner(args: argparse.Namespace, stocks: list[dict], window: str = "")
         line += f" | {window}"
     print(line)
     print(f"💾 {mask_dsn(args.db)}\n")
+
+
+#: 전종목 스윕을 "실패" 로 보는 종목 실패율 문턱. ``combined`` 가 원래 쓰던 20% 를 그대로
+#: 모든 키움 스윕에 넓혔다. 실측(2026-11-24~12-05 운영 로그): 전종목 스윕의 실패는 많아야
+#: 6/2639(0.23%, 공매도·신용 11-28), ``combined``·``daily_bars --raw``·``listed_shares``·
+#: ``sector_index`` 는 0~4건 — 20% 는 정상 런과 거리가 멀다. ETF 3종목 태스크(``daily_bars_raw``
+#: 의 ``--codes``)는 1건만 실패해도 33% 라 빨개지는데, 그건 ETF 셋 중 하나가 통째로 빠진
+#: 것이라 의도한 동작이다(태스크 재시도 1회가 일시 실패를 흡수한다).
+MAX_FAIL_RATIO = 0.2
+
+
+def sweep_exit_code(stats: dict[str, int], *, max_fail_ratio: float = MAX_FAIL_RATIO) -> int:
+    """키움 스윕(종목·업종별 예외를 ``stats["failed"]`` 로 격리하는 수집기)의 종료코드.
+
+    종목별 예외 격리는 하나가 틀려도 나머지를 살리려는 것이지, 전부 틀려도 초록불을 켜려는
+    게 아니다 — 로그인은 됐는데 요청마다 ``8005`` 면 ``done=0 fail=2638`` 이 exit 0 이었다
+    (감사 H-01, CLAUDE.md §5). 1 을 돌려주는 경우:
+
+    - 시도(``done + failed``) 중 실패 비율이 ``max_fail_ratio`` 초과
+    - 시도도 건너뜀(``skipped``)도 0 — 아무것도 안 했는데 성공으로 끝난 런
+
+    전부 건너뛴 런(``--resume``/``--update`` 로 이미 최신, 예: ``daily_collection_catchup`` 의
+    ``done=0 skip=2638``)은 정상이므로 0 이다.
+    """
+    done, failed, skipped = stats.get("done", 0), stats.get("failed", 0), stats.get("skipped", 0)
+    attempted = done + failed
+    if attempted == 0 and not skipped:
+        print("❌ 시도한 대상이 0건 — 빈 스윕을 성공으로 넘기지 않는다(CLAUDE.md §5)", flush=True)
+        return 1
+    if attempted and failed / attempted > max_fail_ratio:
+        print(f"❌ 실패율 {failed}/{attempted} > {max_fail_ratio:.0%} — 비정상 종료", flush=True)
+        return 1
+    return 0

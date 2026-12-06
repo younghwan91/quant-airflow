@@ -356,3 +356,40 @@ def test_main_requires_anthropic_api_key(monkeypatch):
     monkeypatch.setattr("sys.argv", ["news_judge", "--db", ":memory:"])
     with pytest.raises(SystemExit, match="ANTHROPIC_API_KEY"):
         news_judge.main()
+
+
+def test_kst_today_rolls_utc_evening_into_next_kst_day():
+    # 감사 C-01: 컨테이너 시계는 UTC — 08:45 KST 장전 실행은 UTC 로 전날 23:45 다.
+    from datetime import datetime, timezone
+
+    from collectors.news_judge import _kst_today
+
+    assert _kst_today(datetime(2026, 12, 1, 23, 45, tzinfo=timezone.utc)) == "20261202"
+    # naive 는 컨테이너 시계(UTC)로 본다
+    assert _kst_today(datetime(2026, 12, 1, 23, 45)) == "20261202"
+    assert _kst_today(datetime(2026, 12, 1, 14, 59, tzinfo=timezone.utc)) == "20261201"
+
+
+def test_collect_default_today_is_kst_date_not_utc(tmp_path, monkeypatch):
+    # today 를 안 넘기는 운영 경로(DAG 는 --today 가 없다) — knowledge_date 는 KST 날짜여야 한다.
+    from datetime import datetime, timezone
+
+    from collectors import news_judge
+
+    frozen_utc = datetime(2026, 12, 1, 23, 45, tzinfo=timezone.utc)   # = 12-02 08:45 KST
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen_utc.astimezone(tz) if tz else frozen_utc.replace(tzinfo=None)
+
+    monkeypatch.setattr(news_judge, "datetime", _FrozenDatetime)
+    con = connect(tmp_path / "t.db")
+    _seed_disclosure(con, disclosure_id="dart:pre", published_at="2026-12-02T07:30:00")
+
+    stats = collect(con, FakeBatchAPI(), model_id="claude-haiku-5-5",
+                    poll_timeout_s=0, sleep=lambda s: None)
+
+    assert stats["judged"] == 1
+    rows = con.execute("SELECT knowledge_date FROM news_judgments").fetchall()
+    assert [r["knowledge_date"] for r in rows] == ["20261202"]

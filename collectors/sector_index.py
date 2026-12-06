@@ -21,6 +21,7 @@ from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
 from .config import make_api, mask_dsn
+from .kiwoom_cli import sweep_exit_code
 from .storage import connect, days_ago, default_db_path, to_int, upsert_sector_index
 
 # ka20006 response: list key for daily bars.
@@ -35,7 +36,12 @@ def fetch_sector_list(api: KiwoomAPI) -> list[dict]:
     seen: dict[str, str] = {}
     for scope in _SCOPES:
         resp = api.sector.all_industry_index(inds_cd=scope)
-        for row in resp.get("all_inds_idex", []) or []:
+        rows = resp.get("all_inds_idex", []) or []
+        if not rows:
+            # 빈 업종 목록이면 스윕이 0건으로 "성공" 한다(감사 H-02, CLAUDE.md §5). 범위(코스피·코스닥)
+            # 별로 본다 — 한쪽만 비어도 업종 절반이 조용히 빠진다.
+            raise RuntimeError(f"ka20003 업종 목록 0건 (inds_cd={scope}) — 빈 응답을 성공으로 넘기지 않는다")
+        for row in rows:
             seen[row["stk_cd"]] = row["stk_nm"]
     return [{"code": code, "name": name} for code, name in seen.items()]
 
@@ -142,7 +148,7 @@ def main() -> int:
     api.close()
     con.close()
     print(f"\n✅ 완료: done={stats['done']} fail={stats['failed']} rows={stats['rows']:,}")
-    return 0
+    return sweep_exit_code(stats)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-from collectors import storage
+import pytest
+
+from collectors import naver_consensus, storage
 from collectors.naver_consensus import _fetch_both, _universe_query
 
 
@@ -142,3 +144,62 @@ def test_fetch_both_respects_semaphore_concurrency_limit():
 
     _run(_go())
     assert max_seen <= 2
+
+
+# ------------------------------------------------- 0행은 실패 (감사 H-03)
+
+
+@pytest.mark.parametrize("pending, written, already_today, expected", [
+    (650, 649, 0, 0),     # 평일 정상(실측 649~660행)
+    (650, 0, 0, 1),       # 조회했는데 0행 — 원천 장애
+    (0, 0, 649, 0),       # 같은 날 재실행: 전부 이미 적재
+    (5, 0, 649, 0),       # 같은 날 재실행: 첫 실행에서 빈 응답이던 종목만 남음
+    (0, 0, 0, 0),         # 유니버스 자체가 비었다 — 조회한 게 없으니 이 가드의 대상이 아니다
+])
+def test_exit_code(pending, written, already_today, expected):
+    assert naver_consensus._exit_code(
+        pending=pending, written=written, already_today=already_today) == expected
+
+
+class _EmptyScraper:
+    """네이버가 전 종목에 빈 응답 — 세 필드가 전부 None."""
+
+    async def fetch_consensus(self, code):
+        return (None, None, None)
+
+    async def fetch_estimate(self, code):
+        return (None, None, None)
+
+    async def close(self):
+        pass
+
+
+def _seed_codes(db, *codes):
+    con = storage.connect(db)
+    storage.upsert_daily_bars(con, [(c, "2026-12-04", 1, 1, 1, 1, 1, 1) for c in codes])
+    con.commit()
+    con.close()
+
+
+def _csv_args(db, out):
+    return argparse.Namespace(db=str(db), db_table=False, out=str(out), all_codes=True,
+                              top_n=800, covered_days=0, workers=2)
+
+
+def test_run_returns_1_when_every_code_comes_back_empty(tmp_path, monkeypatch):
+    db, out = tmp_path / "t.db", tmp_path / "c.csv"
+    _seed_codes(db, "005930", "000660")
+    monkeypatch.setattr(naver_consensus, "NaverConsensusScraper", _EmptyScraper)
+
+    assert _run(naver_consensus._run(_csv_args(db, out))) == 1
+
+
+def test_same_day_rerun_with_only_empty_leftovers_stays_0(tmp_path, monkeypatch):
+    from datetime import date
+
+    db, out = tmp_path / "t.db", tmp_path / "c.csv"
+    _seed_codes(db, "005930", "000660")
+    out.write_text(f"{date.today().isoformat()},005930,1,2,2026-12-03,3,4,2026\n")   # 첫 실행이 적재한 행
+    monkeypatch.setattr(naver_consensus, "NaverConsensusScraper", _EmptyScraper)
+
+    assert _run(naver_consensus._run(_csv_args(db, out))) == 0

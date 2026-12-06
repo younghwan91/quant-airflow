@@ -147,6 +147,22 @@ async def _run(args: argparse.Namespace) -> int:
     if args.db_table:
         con.close()
     print(f"DONE date={today} rows={n}", flush=True)
+    return _exit_code(pending=len(pending), written=n, already_today=len(done))
+
+
+def _exit_code(*, pending: int, written: int, already_today: int) -> int:
+    """조회했는데 오늘 행이 하나도 없으면 1 (감사 H-03, CLAUDE.md §5).
+
+    화~금 유니버스는 최근 90일 안에 컨센서스가 있던 ~650종목이라(실측 하루 649~660행) 0행은
+    원천 장애다. 0행이 이어지면 다음 실행의 90일 유니버스가 줄어 스스로 굳는다.
+
+    ``pending`` 은 오늘 이미 적재된(``done``) 종목을 뺀 나머지다. 같은 날 재실행이면
+    ``pending`` 이 비거나, 첫 실행에서 세 필드가 전부 None 이었던 종목만 남는다 — 그때
+    0행은 정상이므로 오늘 이미 적재된 행(``already_today``)이 있으면 0 이다.
+    """
+    if pending and written == 0 and already_today == 0:
+        print(f"❌ {pending}종목 조회했는데 0행 — 원천 장애(CLAUDE.md §5)", flush=True)
+        return 1
     return 0
 
 
