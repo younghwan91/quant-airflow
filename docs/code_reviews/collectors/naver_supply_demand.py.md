@@ -7,8 +7,8 @@
 - **역할**: 상장폐지 종목의 투자자 수급을 네이버 `finance.naver.com/item/frgn.naver` HTML 표에서 **부분** 백필해 `supply_demand` 에
   `source='naver'` 로 넣는다. 채우는 컬럼은 `close`·`acc_trde_qty`·`institution`·`foreign_` 뿐이고 `individual`·`etc_corp`·기관 세부 8종·`flu_rt` 는 NULL.
   키움 `ka10059` 는 폐지 코드에 `return_code=0` + 0행을 준다(2026-08-15 실측).
-- **호출자**: `dags/weekly_delisted_stocks.py` 마지막 태스크 `backfill_delisted_flow`(토, `dart_shares` 뒤, `retries=1`·20분).
-- **운영 상태**: 가동 중이지만 **원천이 사라졌을 가능성이 높다** — `naver_mstock.py` 머리말: "옛 `frgn.naver` 는 2026 개편(Next.js)으로 표가 사라졌다 — 2026-10-13 실측 행 0".
+- **호출자**: 없음 — **2026-12-07 `weekly_delisted_stocks` 의 `backfill_delisted_flow` 태스크를 뺐다(#62, 휴면)**. 그 전엔 그 DAG 마지막 태스크(토, `dart_shares` 뒤, `retries=1`·20분).
+- **운영 상태**: **휴면 — 원천이 사라졌다(2026-12-07 확인: `frgn.naver?code=005930&page=1` 이 302 → `stock.naver.com/domestic/stock/005930/investmentinfo`)**. 그 전 기록 — `naver_mstock.py` 머리말: "옛 `frgn.naver` 는 2026 개편(Next.js)으로 표가 사라졌다 — 2026-10-13 실측 행 0".
   그 뒤로 이 태스크는 매주 신규 대상 코드를 "자료 없음" 마커로 굳히고 초록으로 끝난다(AUDIT H-04).
 
 ## 2. 인터페이스
@@ -100,7 +100,7 @@
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| High | 없어진 `frgn.naver` 를 긁고, 통신 실패·형식 변경도 "자료 없음" 영구 마커로 굳히며, 전부 0행이어도 exit 0 | `fetch_flow` 가 실패와 빈 응답을 모두 `[]` 로; `main` 의 `if not rows: exhausted.append(code)`; `naver_mstock` 머리말의 2026-10-13 "행 0" 실측 | **AUDIT H-04**, 18285dc 미수정. 수정안: `fetch_flow` 가 실패면 `None`, 0행이면 `[]`; 대상이 있는데 `found == 0` 이면 예외. 엔드포인트가 정말 죽었으면 태스크 제거(§1 승인)와 `naver_flow` 마커 중 소멸 뒤 찍힌 것 정리(§1) — 대체 원천은 `naver_mstock trend`(`naver_investor_trend`) |
+| High | 없어진 `frgn.naver` 를 긁고, 통신 실패·형식 변경도 "자료 없음" 영구 마커로 굳히며, 전부 0행이어도 exit 0 | `fetch_flow` 가 실패와 빈 응답을 모두 `[]` 로; `main` 의 `if not rows: exhausted.append(code)`; `naver_mstock` 머리말의 2026-10-13 "행 0" 실측 | **해결(#62, 2026-12-07)**: 엔드포인트 소멸 확인 → 태스크 제거, `naver_flow` 마커 정리는 별도 DB 작업. **AUDIT H-04**, 18285dc 시점 미수정. 수정안: `fetch_flow` 가 실패면 `None`, 0행이면 `[]`; 대상이 있는데 `found == 0` 이면 예외. 엔드포인트가 정말 죽었으면 태스크 제거(§1 승인)와 `naver_flow` 마커 중 소멸 뒤 찍힌 것 정리(§1) — 대체 원천은 `naver_mstock trend`(`naver_investor_trend`) |
 | Medium | 중간 페이지 통신 실패 시 **부분 이력**이 저장되고, 그 코드는 이제 `supply_demand` 에 행이 있어 `_targets` 에서 영원히 빠진다 — 나머지 구간을 다시 받을 길이 없다(`--refetch` 도 마커만 무시하고 "행 있음" 조건은 그대로) | `fetch_flow` 의 `if not html: break` 후 누적분 반환; `_targets` 의 `NOT EXISTS (SELECT 1 FROM supply_demand s WHERE s.code=b.code)` | **신규**. 수정: 페이지 실패면 그 코드 전체를 실패로(`None`) 처리하거나, 대상 조건을 "`min(date)` 가 기대 하한보다 늦다" 로 |
 | Low | 열 위치 가정 — 등락률 셀 형식이 `_NUM_RE` 에 맞게 바뀌면 값이 한 칸씩 밀려도 6개 이상 조건을 통과한다 | `parse_flow` 의 위치 인덱스 | 신규(원천이 사라져 현실성은 낮다). 엔드포인트를 유지한다면 머리행 텍스트로 열을 찾을 것 |
 | Low | `_targets` 가 매주 `daily_bars`(`source='naver'`)·`supply_demand` 를 스캔 | `_targets` SQL | 신규(성능). 주 1회 |

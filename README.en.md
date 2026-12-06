@@ -75,13 +75,13 @@ The DB command above starts a volume that already contains data. When provisioni
 
 ## What It Collects
 
-23 Airflow (LocalExecutor) DAGs, 21 of which run on schedule. Every collector performs an idempotent `(code, date)` upsert and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
+23 Airflow (LocalExecutor) DAGs, 20 of which run on schedule. Every collector performs an idempotent `(code, date)` upsert and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
 
 - **Daily bars, flow & sector index**: Fetches provisional values from Kiwoom REST after market close; `daily_finalize` overwrites them with finalized data early the next morning.
 - **Delisted stock restoration**: Restores KRX delisting masters, Naver historical daily bars, and DART shares outstanding across three layers to prevent survivorship bias.
 - **Earnings & shares outstanding (point-in-time)**: Accumulates DART restatement histories keyed by `knowledge_date` so historical queries never leak future data.
 - **Short selling, credit, consensus & index notices**: Collects daily and weekly market metrics from Kiwoom, Naver, wiseindex, and KRX.
-- **News & disclosure LLM judgments**: Evaluates Toss Securities news and DART disclosures via the Batch API and writes results to `news_judgments`. Since 2026-10-30 Toss has blocked non-browser requests, so only DART disclosures arrive for now.
+- **News & disclosure LLM judgments**: Evaluates DART disclosures via the Batch API and writes results to `news_judgments`. Toss Securities news collection was turned off on 2026-12-07 because Toss has blocked non-browser requests since 2026-10-30 (we do not work around it).
 
 See the [full DAG schedule and table list](docs/guide.en.md#what-it-collects) in the guide.
 
