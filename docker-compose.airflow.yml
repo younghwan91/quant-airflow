@@ -19,6 +19,11 @@ x-airflow-common-env: &airflow-common-env
   AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY}
   AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY}
   AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  # 컨테이너 시계를 KST 로(2026-12-07 소유자 승인, AUDIT C-01 후속). 수집기는 스케줄러 안 자식
+  # 프로세스라 함께 바뀐다. Airflow 스케줄은 DAG 의 start_date(tz="Asia/Seoul") 를 따르므로 그대로고,
+  # Airflow 자체 로그 줄은 UTC 로 남는다. 09:00 전 런(05:40·06:30·08:45)의 naive date.today() 가
+  # 전날(UTC)에서 당일(KST)로 바뀐다 — 영향 검토는 PR #74 본문.
+  TZ: Asia/Seoul
   # 새 DAG 는 켜진 채로 등록된다 — CLAUDE.md §4, 2026-09-01 사고 참고.
   AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
   # simnode 는 유휴 자원이 넉넉해 폴링 주기를 N100 시절처럼 늘려둘 필요가 없다.

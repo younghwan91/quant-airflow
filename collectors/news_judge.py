@@ -77,10 +77,10 @@ STALE_LOOKBACK_DAYS = LIMITS.news_judge.stale_lookback_days  # 7
 #: 영영 못 줍는다 — 며칠치 여유만 둔다(전체 이력 대비 무시할 만한 폭).
 PENDING_LOOKBACK_DAYS = LIMITS.news_judge.pending_lookback_days  # 3
 
-#: knowledge_date·창 계산의 기준 시계. Airflow 컨테이너에는 TZ 가 없어 naive `datetime.now()` 는
+#: knowledge_date·창 계산의 기준 시계. 2026-12-07 전 Airflow 컨테이너에는 TZ 가 없어 naive `datetime.now()` 는
 #: UTC 다 — 08:45 KST 장전 실행의 UTC 날짜는 **전날**이라 knowledge_date 가 하루 일러지는
-#: lookahead 였다(감사 C-01). 컴포즈에 TZ 를 넣으면 모든 수집기 시계가 함께 움직이므로(§1)
-#: 여기서 명시적으로 KST 를 쓴다.
+#: lookahead 였다(감사 C-01). 지금은 컴포즈에 TZ=Asia/Seoul 이 있지만, 컨테이너 밖 실행에도 맞도록
+#: 여기서 계속 명시적으로 KST 를 쓴다.
 KST = ZoneInfo("Asia/Seoul")
 
 
