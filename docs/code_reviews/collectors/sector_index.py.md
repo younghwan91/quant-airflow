@@ -11,7 +11,7 @@
 |---|---|---|---|
 | `daily_collection` 평일 16:00 | `collect_sector` | `--prod --days 10` | `>> collect_both`(combined) |
 | `daily_finalize` 화~토 06:30 | `finalize_sector` | `--prod --days 3` | `>> finalize_both` |
-| `weekly_history_backfill` 일 11:00 | `backfill_sector` | `--prod --days 0` | `>> backfill_short_credit` |
+| `weekly_history_backfill` 일 11:00 | `backfill_sector` | `--prod --days 0 --resume-depth 540` | `>> backfill_short_credit` |
 
 직렬인 이유는 키움 단일 세션(§4). 헬스체크(`daily_health_check.sh`)가 `sector_index max(date)` 를 본다.
 
@@ -27,6 +27,7 @@
 | `--codes` | `""` | 쉼표 업종코드만. 목록에 없는 코드가 있으면 `SystemExit` | — |
 | `--base-dt` | `""`(오늘) | 첫 페이지 기준일 | — |
 | `--until` | `""` | 이 날짜까지 페이지를 거슬러 간다(2006~ 확장) | — |
+| `--resume-depth` | 0(끔) | 이미 오늘-N달력일 이전까지 이력이 닿은 업종은 건너뜀(`codes_with_history_back_to`, 집합 1회 조회). 540 근거는 `SECTOR_RESUME_DEPTH_DAYS` 주석 | 주간만 540 |
 | `--rate` | 0.9 | TR당 req/s | 기본 |
 
 `--market`·`--limit`·`--all-kinds` 는 없다.
@@ -37,7 +38,8 @@
 _CHART_KEY = "inds_dt_pole_qry" ; _SCOPES = ("001", "101")
 fetch_sector_list(api) -> list[dict]          # [{code, name}]
 _row_to_record(code, name, row) -> tuple
-collect(api, con, sectors, *, days=0, progress_every=10, base_dt="", until="") -> dict   # done·failed·rows
+codes_with_history_back_to(con, depth_cutoff) -> set[str]
+collect(api, con, sectors, *, days=0, progress_every=10, base_dt="", until="", resume_depth=0) -> dict   # done·skipped·failed·rows
 main() -> int
 ```
 
@@ -84,7 +86,7 @@ main: "✅ 완료 …" → return 0 (항상)
 ### `collect(...)`
 - `until` 이 없으면 업종당 1페이지(정기 경로). 있으면 `oldest - 1일` 로 거슬러 가며 `until` 에 닿거나 진전이 없을 때 멈춘다(60쪽 상한).
 - 페이지마다 upsert·커밋 — 페이지 중간 예외면 앞 페이지는 이미 저장.
-- `stats` 에 `skipped` 키가 없다(진행 로그를 직접 찍으므로 `progress_line` 을 안 쓴다). AUDIT H-01 의 공통 `exit_code(stats)` 는 `stats.get("skipped")` 로 써야 한다.
+- `resume_depth` 가 있으면 `codes_with_history_back_to` 집합에 든 업종을 `skipped` 로 세고 요청 없이 넘어간다. 전부 건너뛴 런은 `sweep_exit_code` 가 정상(0)으로 본다.
 
 ### `main()`
 업종 목록 → 필터 → 배너 → `collect` → `api.close()`·`con.close()` → 항상 0(AUDIT H-01).
@@ -94,7 +96,7 @@ main: "✅ 완료 …" → return 0 (항상)
 | 규약 | 상태 |
 |---|---|
 | 멱등 | PK upsert — 지킨다 |
-| 압축 30일 창 | 16:00(10일)·06:30(3일)은 지킨다. **일요일 `--days 0` 은 업종당 ~600거래일 전량을 매주 다시 쓴다** — 30일 밖 ~97%(AUDIT M-06) |
+| 압축 30일 창 | 16:00(10일)·06:30(3일)은 지킨다. 일요일 `--days 0` 은 `--resume-depth 540` 으로 깊이가 모자란 업종만 쓴다(AUDIT M-06 고침) |
 | 빈 응답 ≠ 성공 | 어긴다 — 빈 업종 목록·빈 일봉 응답 모두 exit 0(H-02, 아래 신규) |
 | 키움 단일 세션 | 로그인 1회, DAG 안에서 combined/short_credit 앞에 직렬 |
 | 시계 | `time.strftime` UTC — 06:30 KST 런은 UTC 로 전날이라 `base_dt` 가 KST 전 거래일(의도와 일치, AUDIT C-01 "우연히 안전") |
@@ -105,12 +107,12 @@ main: "✅ 완료 …" → return 0 (항상)
 |---|---|---|---|
 | High | 업종 실패를 세기만 하고 exit 0 | `sector_index.main` | AUDIT H-01 |
 | High | ka20003 빈 목록이면 0업종 성공 | `sector_index.fetch_sector_list` | AUDIT H-02 |
-| Medium | 주간 `--days 0` 이 압축 청크 ~97% 를 매주 다시 쓴다 | `sector_index.collect` ← `weekly_history_backfill` | AUDIT M-06(`--resume-depth` 제안) |
+| Medium | 주간 `--days 0` 이 압축 청크 ~97% 를 매주 다시 쓴다 | `sector_index.collect` ← `weekly_history_backfill` | 고침(#60) — `--resume-depth 540`(달력일), 2026-12-07 실측상 65업종 전부 건너뜀 |
 | Medium | **신규**(`combined.py.md` 와 같은 부류) — 업종별 일봉 응답이 빈 리스트여도 `done`. 전 업종 빈 응답이면 `done=65 rows=0` exit 0 | `sector_index.collect` | `done>0 and rows==0` 이면 1 |
 | Low | **신규** — `sector_index` 의 가격 단위(지수 ×100 정수 여부)·`trde_prica` 단위가 `docs/schema.md` 에 없다. 이 수집기는 원값을 그대로 넣으므로 읽는 쪽이 단위를 추측해야 한다(`daily_bars.trade_value` 백만원 혼동 사고와 같은 부류) | `sector_index._row_to_record` ↔ `docs/schema.md` | 실측 한 줄로 단위를 문서에 |
 | Low | **신규** — `name` 이 매 upsert 마다 갱신돼, 업종명이 바뀌면 최근 창(10일) 행만 새 이름이고 과거 행은 옛 이름으로 섞인다 | `sector_index.collect` → `upsert_sector_index` | 이름은 별도 마스터로 두거나 문서화 |
 
 ## 7. 테스트 커버리지
 
-- `tests/test_sector_index_paging.py`(2건) — `until` 까지 거슬러 가는 페이지 루프, 기본은 오늘부터 1페이지.
+- `tests/test_sector_index_paging.py`(5건) — `until` 까지 거슬러 가는 페이지 루프, 기본은 오늘부터 1페이지, `--resume-depth` 깊은 업종 스킵·얕은 업종 수집·전부 스킵 exit 0·기본 꺼짐.
 - 빈틈: `fetch_sector_list`(빈 응답·중복 코드), `--codes` 없는 코드 `SystemExit`, `cutoff` 필터, 진전 없음 중단, 60쪽 상한, `main` 종료코드 — 테스트 없음.

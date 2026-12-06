@@ -30,10 +30,10 @@
 **backfill_sector** — 키움 ●, `kiwoom_env()`
 
 ```
-python -m collectors.sector_index --prod --days 0 --db <timescale_dsn()>
+python -m collectors.sector_index --prod --days 0 --resume-depth 540 --db <timescale_dsn()>
 ```
 
-`--days 0` = 업종당 응답 전량(~600거래일) upsert. 원천 ka20003·ka20006. 쓰는 것: `sector_index`.
+`--days 0` = 업종당 응답 전량(~600거래일) upsert. `--resume-depth 540`: `sector_index` 이력이 이미 오늘-540달력일 이전까지 닿은 업종은 건너뛴다(2026-12-07 실측: 가장 얕은 업종도 2024-12-09 부터라 65업종 전부 스킵, 신규 업종만 받는다). 원천 ka20003·ka20006. 쓰는 것: `sector_index`.
 
 **backfill_short_credit** — 키움 ●, `kiwoom_env()`
 
@@ -49,7 +49,7 @@ python -m collectors.short_credit --market all --prod --days 800 --resume-depth 
 
 | 태스크 | 하는 일 | 실패 시 |
 |---|---|---|
-| `backfill_sector` | 전 업종 전 이력 재기록 | 업종별 실패를 세고 exit 0(H-01) → 거의 항상 초록. 예외면 재시도 → 콜백, `backfill_short_credit` 은 안 돈다 |
+| `backfill_sector` | 깊이가 모자란 업종만 전 이력 기록 | 업종별 실패를 세고 exit 0(H-01) → 거의 항상 초록. 예외면 재시도 → 콜백, `backfill_short_credit` 은 안 돈다 |
 | `backfill_short_credit` | 얕은 종목만 800일 창으로 | 종목별 실패 exit 0(H-01). 재시도 → 콜백 |
 
 - 직렬 이유는 TR 버킷이 아니라 앱키 토큰이다(docstring 이 옛 근거를 바로잡았다).
@@ -61,16 +61,16 @@ python -m collectors.short_credit --market all --prod --days 800 --resume-depth 
 - §4 공용 헬퍼 사용, 두 키움 태스크 직렬.
 - §4 키움 시각: 일요일엔 다른 키움 DAG 가 없다. 앞은 토 10:00 `daily_short_credit`, 뒤는 화 06:30 `daily_finalize`(월요일엔 06:30 런이 없다 —
   월 10:05 catchup 이 다음 키움). 겹침 없음.
-- §3 쓰기 창(압축 경계 30일): **위반한다.** `backfill_sector` 는 매주 ~600거래일 전량을 upsert — `sector_index` 는 30일 뒤 압축되므로
-  쓰기의 ~97% 가 압축 청크 해제→재압축이다(AUDIT M-06). `backfill_short_credit` 은 `--resume-depth` 로 이 문제를 이미 고쳤다 — 같은 수법을
-  업종에 적용하는 것이 M-06 의 처방이다.
+- §3 쓰기 창(압축 경계 30일): 지킨다(M-06 고침, #60). 전엔 `backfill_sector` 가 매주 ~600거래일 전량을 upsert — `sector_index` 는 30일 뒤 압축되므로
+  쓰기의 ~97% 가 압축 청크 해제→재압축이었다. `backfill_short_credit` 과 같은 `--resume-depth` 를 업종에도 붙였다(540달력일). 신규 업종은
+  540일이 지날 때까지 매주 다시 받는다(규모는 업종 몇 개 × 1페이지).
 - §5: 두 수집기 모두 종목·업종별 실패를 성공으로 접는다(H-01).
 
 ## 6. 발견 사항
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| M-06 | Medium | `sector_index --days 0` 가 매주 압축 청크 ~97% 를 다시 쓴다(§3). `--resume-depth` 를 업종에도 | `backfill_sector` |
+| M-06 | Medium | `sector_index --days 0` 가 매주 압축 청크 ~97% 를 다시 쓴다(§3). **고침(#60)** — `--resume-depth 540` | `backfill_sector` |
 | H-01 | High | `sector_index`·`short_credit` 전 종목 실패도 exit 0 — 이 DAG 는 깊이 백필이라 실패가 다음 주까지 안 보인다 | `sector_index.main`, `short_credit.main` |
 | H-02 | High | 빈 업종·종목 목록 성공 | `fetch_sector_list`, `build_universe` |
 | M-03 | Medium | argv 에 DSN | 두 태스크 |
@@ -81,5 +81,5 @@ python -m collectors.short_credit --market all --prod --days 800 --resume-depth 
 
 - CI "DAG 파싱": 문법만.
 - `tests/test_short_credit_resume.py`: `--resume`·`--resume-depth` 스킵 판정.
-- `tests/test_sector_index_paging.py`: 업종지수 페이지 넘김.
-- 공백: `sector_index` 의 깊이 스킵(M-06 처방)이 없으니 테스트도 없다. 종료코드(H-01) 테스트 없음.
+- `tests/test_sector_index_paging.py`: 업종지수 페이지 넘김, `--resume-depth` 스킵 판정.
+- 공백: 종료코드(H-01) 테스트 없음.
