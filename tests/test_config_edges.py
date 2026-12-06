@@ -81,14 +81,15 @@ def test_load_keys_reads_env_file_strips_quotes_and_skips_comments(tmp_path, no_
         "# KIWOOM_APP_KEY=commented\n"
         "NOEQUALS\n"
         '  KIWOOM_APP_KEY = "k1"  \n'
-        "KIWOOM_APP_SECRET='s=1'\n"
+        "KIWOOM_APP_SECRET='s=1'\n",
+        encoding="utf-8",
     )
     assert load_keys(env) == ("k1", "s=1")
 
 
 def test_load_keys_env_vars_win_over_file(tmp_path, no_kiwoom_env, monkeypatch):
     env = tmp_path / ".env"
-    env.write_text("KIWOOM_APP_KEY=filek\nKIWOOM_APP_SECRET=files\n")
+    env.write_text("KIWOOM_APP_KEY=filek\nKIWOOM_APP_SECRET=files\n", encoding="utf-8")
     monkeypatch.setenv("KIWOOM_APP_KEY", "envk")
     # 시크릿은 환경에 없으니 파일에서, 키는 환경 값 그대로
     assert load_keys(env) == ("envk", "files")
@@ -108,14 +109,14 @@ def test_load_keys_missing_everything_raises(tmp_path, no_kiwoom_env):
 def test_load_keys_empty_values_count_as_missing(tmp_path, no_kiwoom_env, monkeypatch):
     monkeypatch.setenv("KIWOOM_APP_KEY", "")
     env = tmp_path / ".env"
-    env.write_text("KIWOOM_APP_KEY=\nKIWOOM_APP_SECRET=s1\n")
+    env.write_text("KIWOOM_APP_KEY=\nKIWOOM_APP_SECRET=s1\n", encoding="utf-8")
     with pytest.raises(RuntimeError):
         load_keys(env)
 
 
 def test_load_keys_only_one_present_raises(tmp_path, no_kiwoom_env):
     env = tmp_path / ".env"
-    env.write_text("KIWOOM_APP_KEY=k1\n")
+    env.write_text("KIWOOM_APP_KEY=k1\n", encoding="utf-8")
     with pytest.raises(RuntimeError):
         load_keys(env)
 

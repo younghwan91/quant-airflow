@@ -263,7 +263,7 @@ def _py_constants() -> dict:
 
 
 def test_migration_031_matches_python_constants():
-    assert _sql_constants(MIGRATION_031.read_text()) == _py_constants()
+    assert _sql_constants(MIGRATION_031.read_text(encoding="utf-8")) == _py_constants()
 
 
 @pytest.mark.parametrize(
@@ -275,15 +275,15 @@ def test_migration_031_matches_python_constants():
      ("WHERE s.date >= DATE '2026-09-14'", "WHERE s.date >= DATE '2026-09-15'")],
 )
 def test_migration_031_drift_is_detected(old, new):
-    text = MIGRATION_031.read_text()
+    text = MIGRATION_031.read_text(encoding="utf-8")
     assert old in text
     assert _sql_constants(text.replace(old, new, 1)) != _py_constants()
 
 
 def test_init_timescale_has_migration_031_ddl_verbatim():
-    mig = MIGRATION_031.read_text()
+    mig = MIGRATION_031.read_text(encoding="utf-8")
     ddl = mig[mig.index("CREATE OR REPLACE FUNCTION krx_tick_size"):mig.index("-- 검증(적용 뒤):")].rstrip()
-    assert ddl in (ROOT / "sql" / "init_timescale.sql").read_text()
+    assert ddl in (ROOT / "sql" / "init_timescale.sql").read_text(encoding="utf-8")
 
 
 def _identity_fixture(n: int = 400):
@@ -651,7 +651,7 @@ def test_daily_finalize_check_task_shape():
     """DAG: 상류가 실패해도 검사(all_done), 시간 제한, DSN 은 환경변수로(명령줄 --db 없음)."""
     import ast
 
-    src = (pathlib.Path(__file__).parents[1] / "dags" / "daily_finalize.py").read_text()
+    src = (pathlib.Path(__file__).parents[1] / "dags" / "daily_finalize.py").read_text(encoding="utf-8")
     fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "check_data_quality")
     kw = {k.arg: k.value for d in fn.decorator_list if isinstance(d, ast.Call) for k in d.keywords}
     assert ast.literal_eval(kw["trigger_rule"]) == "all_done"

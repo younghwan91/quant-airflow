@@ -127,7 +127,7 @@ def test_notify_swallows_transport_errors(alert_log, monkeypatch, capsys):
 
 
 def test_notify_swallows_unwritable_log(tmp_path, monkeypatch, capsys):
-    (tmp_path / "file-not-dir").write_text("x")  # 디렉터리 자리에 파일 → mkdir 실패
+    (tmp_path / "file-not-dir").write_text("x", encoding="utf-8")  # 디렉터리 자리에 파일 → mkdir 실패
     monkeypatch.setenv("ALERT_LOG", str(tmp_path / "file-not-dir" / "alerts.log"))
     monkeypatch.delenv("ALERT_WEBHOOK_URL", raising=False)
     assert notify("info", "t", "b") is False  # 예외 없이 끝난다

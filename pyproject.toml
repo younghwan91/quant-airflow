@@ -8,7 +8,12 @@
 # 룰셋을 명시한다 — ruff 기본 선택은 릴리스마다 넓어지므로, 그대로 두면 코드를
 # 건드리지 않아도 CI가 갑자기 빨개진다(kr-quant 에서 0.16 때 실제 발생).
 # CI 의 ruff 버전 핀과 한 쌍이다.
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "PLW1514"]
+# PLW1514: open()·read_text()·write_text() 에 encoding= 을 강제한다. 빠지면 Windows(cp949)에서
+# 한글 파일이 UnicodeDecodeError 로 죽는다(다른 레포 Windows CI 사고). 이 규칙은 ruff 에서 아직
+# preview 라 preview 를 켜되, explicit-preview-rules 로 이름을 댄 preview 규칙만 켠다.
+preview = true
+explicit-preview-rules = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -17,8 +22,10 @@ pythonpath = ["."]
 
 [tool.mypy]
 # CI 에서 비차단(continue-on-error)으로 돈다 — ci.yml 의 "타입 검사" 스텝 주석 참고.
-# 컨테이너 런타임(apache/airflow:2.10.5-python3.11)에 맞춘다.
-python_version = "3.11"
+# 런타임은 apache/airflow:2.10.5-python3.11 이지만 검사 기준은 3.12 다:
+# 3.11 로 두면 pandas 가 끌고 오는 numpy 2.3+ 스텁의 `type` 문(3.12+)에서 우리 코드를 보기 전에 멈춘다.
+# 런타임 3.11 호환은 CI 의 3.11 test 잡이 지킨다.
+python_version = "3.12"
 # dags/ 는 패키지가 아니다 — `from _common import ...` 는 dags/_common.py 가
 # 최상위 모듈 `_common` 으로 잡혀서 풀린다. scripts/ 의 .py 도 최상위 모듈.
 files = ["collectors", "dags", "scripts"]

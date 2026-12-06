@@ -199,7 +199,7 @@ def test_same_day_rerun_with_only_empty_leftovers_stays_0(tmp_path, monkeypatch)
 
     db, out = tmp_path / "t.db", tmp_path / "c.csv"
     _seed_codes(db, "005930", "000660")
-    out.write_text(f"{date.today().isoformat()},005930,1,2,2026-12-03,3,4,2026\n")   # 첫 실행이 적재한 행
+    out.write_text(f"{date.today().isoformat()},005930,1,2,2026-12-03,3,4,2026\n", encoding="utf-8")   # 첫 실행이 적재한 행
     monkeypatch.setattr(naver_consensus, "NaverConsensusScraper", _EmptyScraper)
 
     assert _run(naver_consensus._run(_csv_args(db, out))) == 0
