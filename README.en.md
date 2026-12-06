@@ -75,7 +75,7 @@ The DB command above starts a volume that already contains data. When provisioni
 
 ## What It Collects
 
-22 Airflow (LocalExecutor) DAGs, 20 of which run on schedule. Every collector performs an idempotent `(code, date)` upsert and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
+23 Airflow (LocalExecutor) DAGs, 21 of which run on schedule. Every collector performs an idempotent `(code, date)` upsert and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
 
 - **Daily bars, flow & sector index**: Fetches provisional values from Kiwoom REST after market close; `daily_finalize` overwrites them with finalized data early the next morning.
 - **Delisted stock restoration**: Restores KRX delisting masters, Naver historical daily bars, and DART shares outstanding across three layers to prevent survivorship bias.
