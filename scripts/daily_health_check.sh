@@ -241,6 +241,39 @@ SELECT coalesce(t::text, ''), coalesce(b::text, ''), coalesce((b - t)::text, '')
     return 0
 }
 
+# 토스 뉴스(daily_news 평일 10:05·16:05 하이라이트, daily_toss_company_news 평일 17:10 종목별) 신선도.
+# 2026-10-30 부터 토스가 세션 없는 요청을 400 invalid-client-state 로 막아 두 수집이 매일 실패했는데,
+# 헬스체크는 "오늘 실패한 태스크" 목록에 이름만 섞어 찍어 5주 넘게 원인이 안 보였다. 실패 목록과 별개로
+# 결과물(max(collected_at)·원장 done)이 전 거래일보다 묵었는지 본다. 거래일 달력은 daily_bars
+# (report_theme_freshness 와 같은 규약 — 휴장일엔 기대일도 같이 안 움직인다).
+report_toss_news_freshness() {
+    local row expected toss_last feed_last
+    row=$(ts_psql -qtA -c "SET statement_timeout='30s'" -c "
+SELECT coalesce((SELECT max(date)::text FROM daily_bars WHERE date < '$today' AND date >= '$today'::date - 30), ''),
+       coalesce((SELECT (max(collected_at) AT TIME ZONE 'Asia/Seoul')::date::text FROM news_articles WHERE source = 'toss'), '없음'),
+       coalesce((SELECT (max(finished_at) AT TIME ZONE 'Asia/Seoul')::date::text FROM news_company_feed_fetches WHERE status = 'done'), '없음')
+" 2>/dev/null)
+    IFS='|' read -r expected toss_last feed_last <<< "$row"
+    if [ -z "${expected:-}" ] || [ -z "${toss_last:-}" ] || [ -z "${feed_last:-}" ]; then
+        warn "토스 뉴스 신선도 점검 실패 (DB 연결 안 됨? news_articles/daily_bars 조회 불가)"
+        return 0
+    fi
+    local stale=""
+    # 날짜는 YYYY-MM-DD 라 문자열 비교가 날짜 비교다. '없음' 은 숫자보다 커서 따로 본다.
+    if [ "$toss_last" = "없음" ] || [[ "$toss_last" < "$expected" ]]; then
+        stale+=" news_articles(toss) 마지막 수집 $toss_last;"
+    fi
+    if [ "$feed_last" = "없음" ] || [[ "$feed_last" < "$expected" ]]; then
+        stale+=" 종목별 피드 원장 마지막 done $feed_last;"
+    fi
+    if [ -n "$stale" ]; then
+        warn "토스 뉴스: 전 거래일 $expected 보다 묵었다 —$stale 수집 로그의 HTTP 400(invalid-client-state 면 토스 차단) 확인"
+    else
+        log "토스 뉴스 신선도: 하이라이트 $toss_last · 종목별 $feed_last (전 거래일 $expected)"
+    fi
+    return 0
+}
+
 # 드라이브 백업(19:00 전체 경로)이 마지막으로 성공한 시각. 2026-10-24~31 에
 # 스테이징 디렉터리가 사라져 백업이 8일 연속 실패했는데, 알림이 alerts.log 에만
 # 쌓이고 이 점검은 백업을 안 봐서 아무도 몰랐다. 표시는 backup_to_gdrive.sh 의
@@ -391,6 +424,7 @@ report_failures
 report_paused
 report_replication
 report_theme_freshness
+report_toss_news_freshness
 report_backup_freshness
 report_paper_ledger
 if [ ${#WARNINGS[@]} -gt 0 ]; then
