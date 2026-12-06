@@ -27,6 +27,7 @@ import io
 import time
 import urllib.parse
 import urllib.request
+from typing import Any
 
 from .storage import fetchall
 
@@ -46,6 +47,7 @@ _primed = False
 
 
 def _prime() -> None:
+    """KRX 세션 쿠키를 한 번 받아 둔다(best-effort, 실패해도 조용히 넘어간다)."""
     global _primed
     if _primed:
         return
@@ -61,6 +63,14 @@ def _prime() -> None:
 
 
 def _to_int(s: object) -> int | None:
+    """KRX CSV 칸(쉼표·따옴표 포함)을 정수로 바꾼다.
+
+    Args:
+        s: 칸 값.
+
+    Returns:
+        정수, 빈 값·``-``·``N/A``·숫자 아님이면 ``None``.
+    """
     txt = str(s or "").replace(",", "").strip().strip('"')
     if txt in ("", "-", "N/A"):
         return None
@@ -99,7 +109,17 @@ def parse_snapshot(csv_text: str) -> list[tuple[str, int]]:
     return out
 
 
-def _post(url: str, data: dict, *, retries: int = 3) -> bytes | None:
+def _post(url: str, data: dict[str, str], *, retries: int = 3) -> bytes | None:
+    """세션 쿠키를 실은 opener 로 폼 POST 한다. 실패하면 1초 쉬고 다시 시도한다.
+
+    Args:
+        url: 요청 URL.
+        data: 폼 파라미터.
+        retries: 시도 횟수.
+
+    Returns:
+        응답 본문 바이트, 모든 시도가 실패하면 ``None``.
+    """
     _prime()
     body = urllib.parse.urlencode(data).encode()
     req = urllib.request.Request(url, data=body, headers={
@@ -114,6 +134,14 @@ def _post(url: str, data: dict, *, retries: int = 3) -> bytes | None:
 
 
 def _decode(raw: bytes) -> str:
+    """KRX CSV 바이트를 euc-kr → cp949 → utf-8-sig → utf-8 순으로 디코드한다.
+
+    Args:
+        raw: 응답 본문 바이트.
+
+    Returns:
+        디코드한 문자열(모두 실패하면 utf-8 ``errors="replace"``).
+    """
     for enc in ("euc-kr", "cp949", "utf-8-sig", "utf-8"):
         try:
             return raw.decode(enc)
@@ -123,7 +151,18 @@ def _decode(raw: bytes) -> str:
 
 
 def fetch_snapshot(mkt_id: str, trd_dd: str) -> list[tuple[str, int]]:
-    """Fetch ``(code, shares)`` for one market on ``trd_dd`` (YYYYMMDD)."""
+    """Fetch ``(code, shares)`` for one market on ``trd_dd`` (YYYYMMDD).
+
+    Args:
+        mkt_id: KRX 시장 코드(``"STK"``·``"KSQ"``).
+        trd_dd: 거래일 ``"YYYYMMDD"``.
+
+    Returns:
+        ``(종목코드, 상장주식수)`` 리스트. OTP·다운로드 요청이 실패하면 빈 리스트.
+
+    Raises:
+        RuntimeError: KRX 가 OTP 대신 ``LOGOUT`` 등 짧은 응답을 줄 때(회원 로그인 요구).
+    """
     params = {
         "locale": "ko_KR", "mktId": mkt_id, "trdDd": trd_dd,
         "share": "1", "money": "1", "csvxls_isNo": "false",
@@ -146,7 +185,17 @@ def fetch_snapshot(mkt_id: str, trd_dd: str) -> list[tuple[str, int]]:
     return parse_snapshot(_decode(csv_raw)) if csv_raw else []
 
 
-def _trading_dates(con: object, start: str | None, end: str | None) -> list[str]:
+def _trading_dates(con: Any, start: str | None, end: str | None) -> list[str]:
+    """``daily_bars`` 에 있는 거래일을 구간 안에서 고른다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        start: 시작일 ``"YYYY-MM-DD"``, ``None`` 이면 하한 없음.
+        end: 끝일 ``"YYYY-MM-DD"``, ``None`` 이면 상한 없음.
+
+    Returns:
+        ``"YYYY-MM-DD"`` 문자열 리스트(오름차순).
+    """
     # Postgres returns native `date` objects (not str) for a DATE column —
     # str() gives the same 'YYYY-MM-DD' either way, so downstream `.replace("-", "")`
     # always hits the str method instead of accidentally calling date.replace().
@@ -159,6 +208,14 @@ def _trading_dates(con: object, start: str | None, end: str | None) -> list[str]
 
 
 def main() -> int:
+    """CLI 진입점 — 거래일마다 두 시장 스냅숏을 받아 ``shares_outstanding_history`` 에 적재한다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        RuntimeError: ``fetch_snapshot`` 이 KRX 로그인 벽을 만나면 그대로 올린다.
+    """
     ap = argparse.ArgumentParser(
         description="KRX 상장주식수 백필 (MDCSTAT01501, 무인증 point-in-time)")
     ap.add_argument("--date", help="단일 거래일 YYYY-MM-DD (미지정 시 --from/--to 범위)")

@@ -16,7 +16,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import timedelta
+from typing import Any
 
 from airflow.models import Variable
 
@@ -32,7 +34,7 @@ from collectors.proc import stream_subprocess  # noqa: E402
 from collectors.alert import format_task_failure, notify  # noqa: E402
 
 
-def alert_task_failure(context) -> None:
+def alert_task_failure(context: Mapping[str, Any]) -> None:
     """``on_failure_callback`` — 재시도를 다 쓴 **최종 실패**에만 알린다.
 
     Airflow 는 이 콜백을 태스크가 failed 로 확정될 때만 부른다(재시도 시엔
@@ -44,6 +46,10 @@ def alert_task_failure(context) -> None:
     메시지 조립은 ``collectors.alert.format_task_failure`` (순수 함수, Airflow 없이
     테스트)에 두고 여기서는 context 에서 값만 꺼낸다. 콜백이 던지면 Airflow 는 로그에
     남기고 넘어가지만 깔끔하게 삼킨다 — 알림이 태스크 상태를 건드리면 안 된다.
+
+    Args:
+        context: Airflow 가 넘기는 태스크 실행 컨텍스트(``task_instance``·``run_id``·
+            ``exception`` 키를 읽는다).
     """
     try:
         ti = context["task_instance"]
@@ -79,6 +85,14 @@ DEFAULT_TASK_KW = {"retries": 1, "retry_delay": timedelta(minutes=10)}
 
 
 def timescale_dsn() -> str:
+    """컨테이너 환경변수(``TIMESCALE_*``)로 kr_quant DSN 을 조립한다.
+
+    Returns:
+        비밀번호가 포함된 ``postgresql://`` DSN. 로그에 찍을 땐 ``_masked`` 를 거친다.
+
+    Raises:
+        KeyError: 필수 ``TIMESCALE_*`` 환경변수가 없을 때.
+    """
     return (
         f"postgresql://{os.environ['TIMESCALE_USER']}:{os.environ['TIMESCALE_PASSWORD']}"
         f"@{os.environ['TIMESCALE_HOST']}:{os.environ.get('TIMESCALE_PORT', '5432')}"
@@ -87,6 +101,11 @@ def timescale_dsn() -> str:
 
 
 def kiwoom_env() -> dict[str, str]:
+    """키움 앱키·시크릿을 넣은 콜렉터 subprocess 용 환경.
+
+    Returns:
+        현재 환경 사본에 ``KIWOOM_APP_KEY``·``KIWOOM_APP_SECRET`` 를 더한 dict.
+    """
     # Credentials live only in Airflow's Fernet-encrypted Variables store,
     # not in container env — injected here for the collector subprocess only.
     env = os.environ.copy()
@@ -103,6 +122,11 @@ _DART_KEY_VARS = DART_KEY_ENV_VARS[1:]
 
 
 def dart_env() -> dict[str, str]:
+    """DART 필수 키와 (있으면) 보조 키들을 넣은 콜렉터 subprocess 용 환경.
+
+    Returns:
+        현재 환경 사본에 ``DART_KEY_ENV_VARS`` 중 값이 있는 키를 더한 dict.
+    """
     # DART 키는 Fernet 암호화 Variables에만 있음 — 수집 subprocess에만 주입.
     # 보조키가 있으면 함께 주입 → collector가 일한도(020) 시 다음 키로 로테이션.
     env = os.environ.copy()
@@ -115,6 +139,11 @@ def dart_env() -> dict[str, str]:
 
 
 def claude_env() -> dict[str, str]:
+    """Anthropic API 키를 넣은 콜렉터 subprocess 용 환경.
+
+    Returns:
+        현재 환경 사본에 ``ANTHROPIC_API_KEY`` 를 더한 dict.
+    """
     # Claude 키도 다른 자격증명과 같이 Fernet Variables에만 둔다.
     # news_judge.py가 Gemini에서 전환(2026-09-06) — 근거는 collectors/news_judge.py
     # 의 _claude_generate() docstring.
@@ -129,8 +158,11 @@ def sharadar_env() -> dict[str, str]:
     키는 다른 자격증명과 같이 Fernet Variables 에만 둔다. PYTHONPATH 는
     weekly_price_adjust 가 kr-quant 에 쓰는 것과 같은 수법이다 — opt_portfolio
     도 ro 마운트만 하고 pip install 하지 않으므로 src 레이아웃을 직접 가리킨다.
-    ``/opt/airflow`` 를 함께 넣는 건 자식이 ``collectors.sharadar_us`` 를
-    ``python -m`` 으로 찾아야 하기 때문이다.
+    ``/opt/airflow`` 를 함께 넣는 건 자식이 ``collectors.sharadar_bulk``·
+    ``collectors.sharadar_build`` 를 ``python -m`` 으로 찾아야 하기 때문이다.
+
+    Returns:
+        현재 환경 사본에 ``SHARADAR_API_KEY``·``PYTHONPATH`` 를 더한 dict.
     """
     env = os.environ.copy()
     env["SHARADAR_API_KEY"] = Variable.get("SHARADAR_API_KEY")
@@ -146,6 +178,12 @@ def _masked(cmd: list[str]) -> str:
 
     ``timescale_dsn()``은 비밀번호를 포함하므로 그대로 찍으면 태스크 로그에
     평문으로 남는다(실측). Fernet Variables로 자격증명을 감춰둔 의미가 없어짐.
+
+    Args:
+        cmd: 실행할 커맨드 인자 목록.
+
+    Returns:
+        ``_SECRET_OPTS`` 바로 뒤 값을 ``***`` 로 바꿔 공백으로 이은 문자열.
     """
     out: list[str] = []
     mask_next = False
@@ -174,6 +212,14 @@ def run_collector(
     PIPE로 받아 ``print``로 되찍어야 로그에 들어간다.
 
     ``check=True``와 동일하게 실패 시 ``CalledProcessError``를 던진다.
+
+    Args:
+        cmd: 실행할 커맨드 인자 목록.
+        env: 자식 프로세스 환경. ``None`` 이면 현재 환경을 물려받는다.
+        cwd: 자식 프로세스의 작업 디렉터리.
+
+    Raises:
+        subprocess.CalledProcessError: 종료 코드가 0 이 아닐 때(cmd 는 마스킹됨).
     """
     print(f"$ {_masked(cmd)}", flush=True)
     # 스트리밍·버퍼링·줄 단위 마스킹은 collectors.proc 이 담당한다 — 콜렉터 쪽에서도

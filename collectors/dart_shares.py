@@ -97,6 +97,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date as Date
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from krx_fundamentals_client import DartQuotaExceededError, DartScraper
 
@@ -111,6 +112,9 @@ from .storage import (
     mark_checked,
 )
 
+if TYPE_CHECKING:  # 주석용 — 런타임 import 는 기존대로 fetch_originals 안에서 한다
+    from .dart_doc import Shares
+
 #: F1 전진 팔 예열 시작 격자일(swing-it ``research/paper/pead_paper.py`` ``SIM_FROM``, 첫 결정일 ``ARM_START`` 2026-11-05 의 k−3) — 모듈 docstring.
 F1_PROTECT_FROM = "2026-08-06"
 #: DART 가 "공시 없음" 으로 답하는 status. 이것만 마커가 된다.
@@ -122,25 +126,54 @@ ORIGINAL_MAX_RATIO = 2.0
 
 
 def _dashed(yyyymmdd: str) -> str:
-    """``"20251231"`` → ``"2025-12-31"``. 이미 대시가 있으면 그대로 둔다."""
+    """``"20251231"`` → ``"2025-12-31"``. 이미 대시가 있으면 그대로 둔다.
+
+    Args:
+        yyyymmdd: ``"YYYYMMDD"`` 또는 이미 ``"YYYY-MM-DD"`` 인 날짜 문자열.
+
+    Returns:
+        ``"YYYY-MM-DD"`` (8자리 숫자가 아니면 입력 그대로).
+    """
     if len(yyyymmdd) == 8 and yyyymmdd.isdigit():
         return f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:]}"
     return yyyymmdd
 
 
 def year_marker(year: int) -> str:
-    """연도 마커의 ``backfill_markers.source`` — 그 해 보고서가 DART 에 하나도 없다(013)."""
+    """연도 마커의 ``backfill_markers.source`` — 그 해 보고서가 DART 에 하나도 없다(013).
+
+    Args:
+        year: 사업연도.
+
+    Returns:
+        ``"dart_shares_013:<year>"`` 꼴 문자열.
+    """
     return f"{CHECKED_DART_SHARES_YEAR}:{year}"
 
 
 def f1_held_out(stlm: str, known: str) -> bool:
-    """이 행을 쓰면 F1 전진 구간의 주식수를 옛 기준일 값으로 덮는가(모듈 docstring)."""
+    """이 행을 쓰면 F1 전진 구간의 주식수를 옛 기준일 값으로 덮는가(모듈 docstring).
+
+    Args:
+        stlm: 기준일 ``"YYYY-MM-DD"``.
+        known: 접수일(``knowledge_date``) ``"YYYY-MM-DD"``.
+
+    Returns:
+        기준일이 2026 전이고 접수일이 ``F1_PROTECT_FROM`` 이후면 참(쓰지 않는다).
+    """
     return stlm < "2026-01-01" and known >= F1_PROTECT_FROM
 
 
 @dataclass(frozen=True)
 class YearResult:
-    """한 (종목, 연도) 조회 결과. ``status``: ``row`` · ``no_filing``(보고서 넷 다 013) · ``no_value``(그 밖 전부)."""
+    """한 (종목, 연도) 조회 결과. ``status``: ``row`` · ``no_filing``(보고서 넷 다 013) · ``no_value``(그 밖 전부).
+
+    Attributes:
+        year: 사업연도.
+        status: ``"row"``·``"no_filing"``·``"no_value"``.
+        point: ``status == "row"`` 일 때 ``(shares_outstanding, stlm_dt, knowledge_date)``.
+        statuses: 보고서별 DART status(013 판정 근거).
+    """
 
     year: int
     status: str
@@ -162,6 +195,19 @@ async def _fetch_shares_with_rotation(
     **키를 다 쓰면 ``DartQuotaExceededError`` 를 그대로 던진다.** ``None`` 으로 돌려주던 때는 한도 소진이 "자료 없음"
     마커가 됐다. status 는 ``on_status`` 로 받아 013(공시 없음)과 나머지를 가른다 — 파싱 실패(000 인데 값 없음)·통신
     오류(라이브러리가 삼키고 다음 보고서로)·매핑 없음은 013 이 넷이 안 되므로 ``no_value`` 다.
+
+    Args:
+        scrapers: ``{key: DartScraper(key)}``.
+        keys: DART API 키 순서.
+        ki: 현재 키 인덱스를 담은 원소 1개 리스트(제자리 갱신).
+        ticker: 6자리 종목코드.
+        year: 사업연도.
+
+    Returns:
+        그 (종목, 연도) 의 ``YearResult``.
+
+    Raises:
+        DartQuotaExceededError: 모든 키가 일한도일 때.
     """
     while True:
         scraper = scrapers[keys[ki[0]]]
@@ -212,6 +258,20 @@ async def shares_series(
     ``ki`` 는 현재 키 인덱스를 담은 1칸 리스트다. 종목 루프를 도는 호출부가
     **같은 리스트를 넘겨 재사용해야** 한다 — 종목마다 새로 만들면 이미 소진된
     키로 매번 되돌아가 한도 오류를 한 번씩 더 맞는다.
+
+    Args:
+        scrapers: ``{key: DartScraper(key)}``.
+        keys: DART API 키 순서.
+        ticker: 6자리 종목코드.
+        years: 조회할 연도들.
+        ki: 공유 키 인덱스 리스트. ``None`` 이면 ``[0]`` 으로 새로 만든다.
+        sleep: 연도 조회 사이 대기(초).
+
+    Returns:
+        ``years`` 순서의 ``YearResult`` 리스트.
+
+    Raises:
+        DartQuotaExceededError: 모든 키가 일한도일 때(그때까지 받은 연도는 버려진다).
     """
     ki = ki if ki is not None else [0]
     out: list[YearResult] = []
@@ -237,6 +297,13 @@ def drop_unit_errors(series: list[tuple[int, str, str]],
     나눠서 "고치지" 않는다(원천과 다른 값을 만들지 않는다 — 틀린 값보다 없는 값).
     ``reference`` 는 DB 에 이미 있는 그 종목 값(키움 등) — 점이 하나뿐일 때 비교 기준이 된다.
     1e10 상한만으로는 ×1,000 된 소형주(500만 주 → 50억 주)를 못 잡아서 비율도 본다.
+
+    Args:
+        series: ``(shares, stlm_dt, knowledge_date)`` 점들.
+        reference: DB 에 이미 있는 그 종목 주식수 값들(중앙값 기준에 더한다).
+
+    Returns:
+        ``(남길 점, 버린 점)`` — 입력 순서 유지.
     """
     pool = sorted([sh for sh, *_ in series] + list(reference))
     median = pool[len(pool) // 2] if pool else 0
@@ -250,7 +317,7 @@ def drop_unit_errors(series: list[tuple[int, str, str]],
 
 
 def _targets(
-    con, *, listed: bool = False, from_year: int = 0, to_year: int = 9999, refetch: bool = False,
+    con: Any, *, listed: bool = False, from_year: int = 0, to_year: int = 9999, refetch: bool = False,
 ) -> list[tuple[str, list[int]]]:
     """``(code, [조회할 연도…])`` — 그 해에 시세가 있는데 주식수 행이 없는 (종목, 연도).
 
@@ -267,6 +334,16 @@ def _targets(
     - 연도 마커(013). ``refetch`` 도 존중한다.
     - 옛 코드 단위 마커. ``refetch`` 면 무시한다 — 지우지는 않는다. 42종목이 주당 2.2분, 60종목이 회차마다 성과
       0행으로 돌던 것을 막으려고 생겼는데, 파싱 실패·한도 소진까지 "자료 없음"으로 찍은 것이 이번 공백의 원인이다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        listed: 참이면 상장 종목(키움 등 시세), 거짓이면 폐지 종목(네이버 시세).
+        from_year: 대상 첫 연도.
+        to_year: 대상 끝 연도.
+        refetch: 옛 코드 단위 마커를 무시하고 분기 폴백 행만 있는 해도 다시 본다.
+
+    Returns:
+        코드 md5 순서로 섞은 ``(code, [연도…])`` 리스트.
     """
     # **코드순이면 안 된다.** 한국 종목코드는 상장 시기순에 가까워서, `ORDER BY code` + `--limit` 으로 자른 부분집합이
     # 곧 **시대 표본추출**이 된다. 실측 2026-08-27: 2,595종목 중 앞 2,000개를 먼저 돌렸더니 2016년 상장분은 97% 완료인데
@@ -304,8 +381,16 @@ def _targets(
                   key=lambda item: hashlib.md5(item[0].encode()).hexdigest())  # noqa: S324 — 셔플용
 
 
-def _write(con, records: list[tuple]) -> int:
-    """(code, date, shares, knowledge_date, source) 삽입. 기존 행은 보존."""
+def _write(con: Any, records: list[tuple]) -> int:
+    """(code, date, shares, knowledge_date, source) 삽입. 기존 행은 보존.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        records: ``(code, date, shares, knowledge_date, source)`` 행들.
+
+    Returns:
+        ``_upsert`` 가 돌려준 행 수(빈 입력이면 0).
+    """
     if not records:
         return 0
     from .storage import _upsert
@@ -315,12 +400,29 @@ def _write(con, records: list[tuple]) -> int:
 
 
 def _ledger_line(code: str, r: YearResult) -> str:
+    """조회 결과 한 건을 원장 JSONL 한 줄로 만든다.
+
+    Args:
+        code: 6자리 종목코드.
+        r: 그 (종목, 연도) 의 조회 결과.
+
+    Returns:
+        줄바꿈으로 끝나는 JSON 문자열.
+    """
     shares, stlm, known = r.point or (None, None, None)
     return json.dumps({"code": code, "year": r.year, "status": r.status, "shares": shares, "date": stlm,
                        "knowledge_date": known, "statuses": list(r.statuses)}, ensure_ascii=False) + "\n"
 
 
 def _read_ledger(path: str | Path) -> list[dict]:
+    """원장 JSONL 을 읽는다(없으면 빈 리스트).
+
+    Args:
+        path: 원장 파일 경로.
+
+    Returns:
+        줄마다 dict 인 리스트.
+    """
     from .dart_doc_run import read_jsonl
 
     p = Path(path)
@@ -328,6 +430,17 @@ def _read_ledger(path: str | Path) -> list[dict]:
 
 
 async def _run(args: argparse.Namespace) -> int:
+    """기본 조회 경로 — 대상 (종목, 연도) 를 세고 연도별 주식수를 받아 쓴다(``--dry-run`` 이면 쓰지 않는다).
+
+    Args:
+        args: CLI 인자.
+
+    Returns:
+        종료 코드 — 0 완료, 2 모든 키 일한도로 중간에 멈춤.
+
+    Raises:
+        SystemExit: DART 키가 없을 때.
+    """
     from .config import mask_dsn
     from .dart_earnings import collect_keys
 
@@ -432,7 +545,16 @@ async def _run(args: argparse.Namespace) -> int:
 
 @dataclass
 class LedgerPlan:
-    """원장 → 넣을 행. 기존 행은 어떤 경우에도 건드리지 않는다."""
+    """원장 → 넣을 행. 기존 행은 어떤 경우에도 건드리지 않는다.
+
+    Attributes:
+        records: 넣을 ``(code, date, shares, knowledge_date, "dart")``.
+        conflicts: 이미 있는 ``(code, date)`` 와 겹친 ``(code, date, shares, knowledge_date)``.
+        held_out: F1 전진 보호로 안 쓰는 ``(code, date, shares, knowledge_date)``.
+        unit_errors: 단위 오류로 버린 ``(code, date, shares, knowledge_date)``.
+        markers: 연도 마커를 찍을 ``(code, year)`` (013).
+        no_value: 값을 못 받은 ``(code, year)``.
+    """
 
     records: list[tuple] = field(default_factory=list)
     conflicts: list[tuple] = field(default_factory=list)  # 이미 있는 (code, date) — 값이 다를 수 있다
@@ -443,7 +565,15 @@ class LedgerPlan:
 
 
 def plan_ledger(rows: Iterable[dict], existing: Iterable[tuple]) -> LedgerPlan:
-    """``rows``: 원장 줄(같은 (종목, 연도)는 뒤 줄이 이긴다). ``existing``: 표의 (code, date, shares)."""
+    """``rows``: 원장 줄(같은 (종목, 연도)는 뒤 줄이 이긴다). ``existing``: 표의 (code, date, shares).
+
+    Args:
+        rows: ``_ledger_line`` 형식 원장 줄들.
+        existing: ``shares_outstanding_history`` 의 ``(code, date, shares)``.
+
+    Returns:
+        분류된 ``LedgerPlan``.
+    """
     latest = {(r["code"], r["year"]): r for r in rows}
     have: dict[str, dict[str, int]] = {}
     for code, day, shares in existing:
@@ -474,7 +604,15 @@ def plan_ledger(rows: Iterable[dict], existing: Iterable[tuple]) -> LedgerPlan:
 
 
 def plan_report(plan: LedgerPlan, *, sample: int = 30) -> str:
-    """연도별 건수·표본 — 적재 전에 사람이 보는 표."""
+    """연도별 건수·표본 — 적재 전에 사람이 보는 표.
+
+    Args:
+        plan: ``plan_ledger`` 결과.
+        sample: 보여 줄 새 행 표본 수(md5 순서).
+
+    Returns:
+        여러 줄 문자열.
+    """
     per_year: dict[int, Counter] = {}
     for r in plan.records:
         per_year.setdefault(int(r[1][:4]), Counter())["new_rows"] += 1
@@ -498,16 +636,40 @@ def plan_report(plan: LedgerPlan, *, sample: int = 30) -> str:
     return "\n".join(lines)
 
 
-def _table_totals(con, table: str, value: str) -> tuple[int, int]:
+def _table_totals(con: Any, table: str, value: str) -> tuple[int, int]:
+    """표의 행 수와 ``value`` 열 합계.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        table: 표 이름(코드 안 상수만 넘긴다).
+        value: 합계를 낼 열 이름.
+
+    Returns:
+        ``(행 수, 합계)``.
+    """
     row = fetchall(con, f"SELECT count(*), coalesce(sum({value}), 0) FROM {table}")[0]  # noqa: S608
     return int(row[0]), int(row[1])
 
 
-def insert_new_rows(con, table: str, cols: list[str], records: list[tuple], *, value: str, expect: int) -> int:
+def insert_new_rows(con: Any, table: str, cols: list[str], records: list[tuple], *, value: str, expect: int) -> int:
     """기존 행은 건드리지 않고 ``records`` 만 넣는다 — 한 트랜잭션, 행 수·합계 단언(CLAUDE.md §1).
 
     ``records`` 키가 하나라도 이미 있거나 ``expect`` 와 다르면 되돌리고 ``AssertionError``. ``cols`` 앞 둘은 (code, date),
     ``value`` 열은 ``records`` 의 세 번째 값이어야 한다. 합계까지 보는 이유: 행 수만 맞고 기존 행 값이 바뀌는 경로를 막는다.
+
+    Args:
+        con: ``storage.connect()`` 연결(성공하면 커밋, 실패하면 롤백).
+        table: 넣을 표 이름.
+        cols: 열 이름 — 앞 둘은 ``(code, date)``.
+        records: 넣을 행.
+        value: 합계로 검사할 열(``records`` 의 세 번째 값).
+        expect: 예상 행 수.
+
+    Returns:
+        넣은 행 수(= ``expect``).
+
+    Raises:
+        AssertionError: 행 수·합계가 예상과 다를 때(되돌린 뒤).
     """
     if len(records) != expect:
         raise AssertionError(f"{table}: 넣을 행 {len(records)} ≠ 예상 {expect} — 아무것도 쓰지 않았다")
@@ -542,13 +704,30 @@ def insert_new_rows(con, table: str, cols: list[str], records: list[tuple], *, v
     return inserted
 
 
-def _set_write_limits(con) -> None:
+def _set_write_limits(con: Any) -> None:
+    """Postgres 세션에 ``statement_timeout`` 600s·``lock_timeout`` 30s 를 건다(sqlite 는 그대로).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+    """
     if _is_pg(con):
         # 압축 청크에 넣는다 — 죽은 쿼리가 압축 정책 뒤로 전 DAG 를 막은 일(2026-10-14)이 있다.
         fetchall(con, "SELECT set_config('statement_timeout', '600s', false), set_config('lock_timeout', '30s', false)")
 
 
 def apply_ledger(args: argparse.Namespace) -> int:
+    """``--apply-ledger`` — 원장을 계획 표로 보여 주고, 단언이 맞으면 한 트랜잭션으로 넣고 연도 마커를 찍는다.
+
+    Args:
+        args: CLI 인자(``apply_ledger``·``dry_run``·``expect_rows``·``expect_markers``).
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: 단언 인자가 없거나 마커 수가 예상과 다를 때.
+        AssertionError: ``insert_new_rows`` 의 행 수·합계 단언이 깨졌을 때.
+    """
     con = connect(args.db or default_db_path())
     plan = plan_ledger(_read_ledger(args.apply_ledger),
                        fetchall(con, "SELECT code, date, shares_outstanding FROM shares_outstanding_history"))
@@ -579,7 +758,14 @@ def apply_ledger(args: argparse.Namespace) -> int:
 
 
 def period_of(day: str) -> str | None:
-    """기준일 → ``earnings_disclosures.period``. 분기말이 아니면 ``None``(비12월 결산사 표는 그 표에 없다)."""
+    """기준일 → ``earnings_disclosures.period``. 분기말이 아니면 ``None``(비12월 결산사 표는 그 표에 없다).
+
+    Args:
+        day: 기준일 ``"YYYY-MM-DD"``.
+
+    Returns:
+        ``"YYYYQn"`` 또는 ``None``.
+    """
     month = int(day[5:7])
     return f"{day[:4]}Q{month // 3}" if month % 3 == 0 else None
 
@@ -588,6 +774,14 @@ def late_rows(main: Iterable[tuple], disclosures: Iterable[tuple], done: Iterabl
     """``knowledge_date`` 가 원본 접수일보다 늦은 dart 행 → 원문을 읽을 목록.
 
     ``main``: (code, date, shares, knowledge_date). ``disclosures``: (code, period, rcept_no, rcept_dt). ``done``: 옆 표의 (code, date).
+
+    Args:
+        main: ``shares_outstanding_history`` dart 행.
+        disclosures: ``earnings_disclosures`` periodic 행.
+        done: ``shares_original_filing`` 에 이미 있는 행.
+
+    Returns:
+        ``code``·``date``·``shares``·``knowledge_date``·``rcept_no``·``first_public_date`` dict 리스트(md5 순서).
     """
     first = {(c, p): (no, str(dt)) for c, p, no, dt in disclosures}
     finished = {(c, str(d)) for c, d in done}
@@ -601,8 +795,16 @@ def late_rows(main: Iterable[tuple], disclosures: Iterable[tuple], done: Iterabl
     return sorted(out, key=lambda r: hashlib.md5(f"{r['code']}{r['date']}".encode()).hexdigest())  # noqa: S324
 
 
-def original_value(parsed, target: dict) -> tuple[int | None, str]:
-    """원문 파싱 결과(:class:`dart_doc.Shares` | None) → (원본 값, 사유). 값이 ``None`` 이면 건너뛴다(늦은 도장이 남는다)."""
+def original_value(parsed: Shares | None, target: dict) -> tuple[int | None, str]:
+    """원문 파싱 결과(:class:`dart_doc.Shares` | None) → (원본 값, 사유). 값이 ``None`` 이면 건너뛴다(늦은 도장이 남는다).
+
+    Args:
+        parsed: ``dart_doc.extract_shares`` 결과.
+        target: ``late_rows`` 한 행(``shares``·``date`` 를 쓴다).
+
+    Returns:
+        ``(원본 값 또는 None, 사유)`` — 사유는 ``ok``·``no_table``·``ratio_outlier``·``asof_unknown``·``asof_mismatch``.
+    """
     if parsed is None or not parsed.common or parsed.common <= 0:
         return None, "no_table"
     ratio = parsed.common / target["shares"]
@@ -619,6 +821,17 @@ def original_value(parsed, target: dict) -> tuple[int | None, str]:
 
 
 def fetch_originals(args: argparse.Namespace) -> int:  # pragma: no cover — 네트워크(판정은 original_value·late_rows)
+    """``--original`` — 늦은 도장 행의 원본 공시 원문을 읽어 원장에 남긴다(DB 는 쓰지 않는다).
+
+    Args:
+        args: CLI 인자(``ledger``·``key_env``·``limit``·``max_calls``·``sleep``).
+
+    Returns:
+        종료 코드 — 0 완료, 2 일한도·예산으로 멈춤.
+
+    Raises:
+        SystemExit: ``--ledger``·``--key-env`` 가 없을 때.
+    """
     from . import dart_doc as dd
     from .dart_doc_run import DEFAULT_CACHE, Dart, DartBudget, DartQuota, DartTransient
 
@@ -673,6 +886,18 @@ def fetch_originals(args: argparse.Namespace) -> int:  # pragma: no cover — �
 
 
 def apply_originals(args: argparse.Namespace) -> int:
+    """``--apply-original`` — 첫 공시 원장을 ``shares_original_filing`` 에 새 행만 넣는다.
+
+    Args:
+        args: CLI 인자(``apply_original``·``dry_run``·``expect_rows``).
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: ``--expect-rows`` 가 없을 때.
+        AssertionError: ``insert_new_rows`` 의 행 수·합계 단언이 깨졌을 때.
+    """
     con = connect(args.db or default_db_path())
     have = {(c, str(d)) for c, d in fetchall(con, "SELECT code, date FROM shares_original_filing")}
     rows = {(r["code"], r["date"]): r for r in _read_ledger(args.apply_original)}
@@ -695,6 +920,11 @@ def apply_originals(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    """CLI 진입점 — 모드(원장 적재·첫 공시 원문·기본 조회)를 골라 돌린다.
+
+    Returns:
+        고른 경로의 종료 코드.
+    """
     ap = argparse.ArgumentParser(description="상장주식수 백필 (DART) — 기본은 폐지 종목")
     ap.add_argument("--db", default=None, help="sqlite 경로 또는 DSN(없으면 환경변수 KR_QUANT_DB, 그것도 없으면 로컬 sqlite)")
     ap.add_argument("--limit", type=int, default=0, help="상위 N종목만 (0=전체)")

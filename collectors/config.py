@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # 런타임 import 는 make_api 안에서 — 아래 주석 참고.
     from kiwoom_client import KiwoomAPI
@@ -29,11 +29,26 @@ DART_KEY_ENV_VARS: tuple[str, ...] = (
 
 
 def repo_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    """레포 루트 경로를 돌려준다.
+
+    이 파일은 ``<repo>/collectors/config.py`` 이므로 ``parents[1]`` 이 레포 루트다
+    (예전 ``parents[2]`` 는 레포 바깥을 가리켜 ``.env`` 를 못 찾았다).
+
+    Returns:
+        레포 루트의 절대 경로.
+    """
+    return Path(__file__).resolve().parents[1]
 
 
 def load_keys(env_path: str | Path | None = None) -> tuple[str, str]:
     """Return (app_key, app_secret) from env vars or ``.env``.
+
+    Args:
+        env_path: 읽을 ``.env`` 경로. 비우면 ``repo_root() / ".env"``.
+            환경변수에 두 값이 모두 있으면 파일은 읽지 않는다.
+
+    Returns:
+        ``(app_key, app_secret)`` 튜플.
 
     Raises:
         RuntimeError: if either credential is missing.
@@ -62,13 +77,19 @@ def load_keys(env_path: str | Path | None = None) -> tuple[str, str]:
     return app_key, app_secret
 
 
-def make_api(is_mock: bool = True, *, login: bool = True, **kwargs) -> "KiwoomAPI":
+def make_api(is_mock: bool = True, *, login: bool = True, **kwargs: Any) -> "KiwoomAPI":
     """Build a KiwoomAPI client (per-TR rate limiting on by default) and log in.
 
     Args:
         is_mock: Use the mock server (True) or production (False).
         login: Issue an access token immediately.
         **kwargs: Forwarded to ``KiwoomAPI`` (e.g. rate_limit, max_retries).
+
+    Returns:
+        생성된(``login=True`` 면 로그인까지 마친) ``KiwoomAPI`` 클라이언트.
+
+    Raises:
+        RuntimeError: 자격증명이 없을 때(:func:`load_keys`).
     """
     # 지연 import: 이 모듈에는 mask_dsn/load_keys 처럼 키움과 무관한 헬퍼도 있는데,
     # 최상단에서 클라이언트를 끌어오면 네이버·DART 전용 수집기와 그 테스트까지
@@ -91,6 +112,12 @@ def mask_dsn(dsn: str | None) -> str:
     콜렉터들이 시작 시 접속 대상을 `💾 {args.db}`로 찍는데, 그대로 두면
     비밀번호가 stdout에 남는다 — Airflow 태스크 로그로 흘러들어가고(2026-07-17
     실측), 터미널 스크롤백/CI 로그에도 남는다.
+
+    Args:
+        dsn: 가릴 DSN. ``None`` 이면 빈 문자열로 본다.
+
+    Returns:
+        ``scheme://user:***@host...`` 꼴로 비밀번호만 가린 문자열.
     """
     return _DSN_RE.sub(lambda m: f"{m['head']}***{m['tail']}", str(dsn or ""))
 
@@ -102,5 +129,12 @@ _QUERY_SECRET_RE = re.compile(r"(?i)\b(api_?key|token)=([^&\s\"']+)")
 
 
 def mask_secrets(text: str | None) -> str:
-    """로그로 흘려보내기 전 DSN 비밀번호와 URL 쿼리의 API 키를 함께 가린다."""
+    """로그로 흘려보내기 전 DSN 비밀번호와 URL 쿼리의 API 키를 함께 가린다.
+
+    Args:
+        text: 가릴 문자열. ``None`` 이면 빈 문자열로 본다.
+
+    Returns:
+        DSN 비밀번호와 ``api_key=``/``apikey=``/``token=`` 값을 ``***`` 로 바꾼 문자열.
+    """
     return _QUERY_SECRET_RE.sub(lambda m: f"{m[1]}=***", mask_dsn(text))

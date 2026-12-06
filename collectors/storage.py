@@ -514,7 +514,11 @@ CREATE TABLE IF NOT EXISTS index_constituents (
 
 
 def default_db_path() -> Path:
-    """Default DB location: ``<repo>/data/kr_quant.db`` (gitignored)."""
+    """Default DB location: ``<repo>/data/kr_quant.db`` (gitignored).
+
+    Returns:
+        로컬 sqlite 기본 경로(존재 여부는 보지 않는다).
+    """
     return Path(__file__).resolve().parents[1] / "data" / "kr_quant.db"
 
 
@@ -524,6 +528,13 @@ def connect(db_path: str | Path | None = None) -> Any:
     ``db_path`` starting with ``postgresql://``/``postgres://`` opens Postgres
     (e.g. TimescaleDB) via psycopg2. Anything else is treated as a sqlite file
     path (default: ``<repo>/data/kr_quant.db``, dirs created as needed).
+
+    Args:
+        db_path: Postgres DSN 또는 sqlite 파일 경로. 비우면 :func:`default_db_path`.
+
+    Returns:
+        psycopg2 connection(Postgres) 또는 ``row_factory=sqlite3.Row`` 이고
+        ``SCHEMA`` 가 적용된 ``sqlite3.Connection``.
     """
     if isinstance(db_path, str) and db_path.startswith(_PG_PREFIXES):
         import psycopg2  # noqa: PLC0415 — optional dep, only needed for this path
@@ -543,11 +554,26 @@ def connect(db_path: str | Path | None = None) -> Any:
 
 
 def init_db(con: sqlite3.Connection) -> None:
+    """sqlite 연결에 ``SCHEMA`` 를 적용하고 커밋한다(``IF NOT EXISTS`` 라 멱등).
+
+    Postgres 스키마는 ``sql/init_timescale.sql`` + 마이그레이션이 정본이라 여기서 만들지 않는다.
+
+    Args:
+        con: sqlite 연결.
+    """
     con.executescript(SCHEMA)
     con.commit()
 
 
 def _is_pg(con: Any) -> bool:
+    """연결이 Postgres(psycopg2) 쪽인지 판정한다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+
+    Returns:
+        ``sqlite3.Connection`` 이 아니면 ``True``.
+    """
     return not isinstance(con, sqlite3.Connection)
 
 
@@ -566,6 +592,14 @@ def fetchone(con: Any, sql: str, params: tuple) -> tuple | None:
       지금은 이 함수를 쓴다)
 
     그래서 구현을 여기 하나로 모은다. 새 콜렉터는 이걸 쓴다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        sql: ``?`` 자리표시자를 쓴 SQL. Postgres 에선 ``%s`` 로 바꿔 실행한다.
+        params: 자리표시자 값.
+
+    Returns:
+        첫 행, 없으면 ``None``.
     """
     if _is_pg(con):
         with con.cursor() as cur:
@@ -583,6 +617,14 @@ def fetchall(con: Any, sql: str, params: tuple = ()) -> list[tuple]:
     **네 번째 백엔드 판정식**(``con.__class__.__module__.startswith("psycopg")``)까지
     직접 만들었다 — ``fetchone`` 의 docstring 이 막으려던 드리프트가 다행 쪽에서
     그대로 재발한 것이다. 그래서 여기 하나로 모은다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        sql: ``?`` 자리표시자를 쓴 SQL. Postgres 에선 ``%s`` 로 바꿔 실행한다.
+        params: 자리표시자 값.
+
+    Returns:
+        결과 행 목록(없으면 빈 목록).
     """
     if _is_pg(con):
         with con.cursor() as cur:
@@ -592,7 +634,13 @@ def fetchall(con: Any, sql: str, params: tuple = ()) -> list[tuple]:
 
 
 def execute(con: Any, sql: str, params: tuple = ()) -> None:
-    """행을 돌려주지 않는 문장을 실행하고 커밋한다 (``?`` 파라미터로 통일)."""
+    """행을 돌려주지 않는 문장을 실행하고 커밋한다 (``?`` 파라미터로 통일).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        sql: ``?`` 자리표시자를 쓴 SQL. Postgres 에선 ``%s`` 로 바꿔 실행한다.
+        params: 자리표시자 값.
+    """
     if _is_pg(con):
         with con.cursor() as cur:
             cur.execute(sql.replace("?", "%s"), params)
@@ -624,6 +672,12 @@ def mark_checked(con: Any, source: str, codes: list[str], today: str) -> None:
     ``delisted_stocks`` 에 컬럼을 붙이지 않는다. 그 방식은 소스마다 마이그레이션·
     컬럼·함수 사본·대상쿼리 절이 같이 늘었고, 무엇보다 **상장 종목에는 쓸 수가
     없었다**(그 테이블에 상장 종목이 없다).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        source: ``CHECKED_*`` 상수 중 하나.
+        codes: 마커를 남길 종목코드. 비면 아무것도 하지 않는다.
+        today: ``checked_date`` 로 쓸 날짜 문자열.
     """
     if not codes:
         return
@@ -646,7 +700,15 @@ def mark_checked(con: Any, source: str, codes: list[str], today: str) -> None:
 
 
 def checked_codes(con: Any, source: str) -> set[str]:
-    """``source`` 로 이미 조회해봤고 자료가 없던 코드 집합."""
+    """``source`` 로 이미 조회해봤고 자료가 없던 코드 집합.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        source: ``CHECKED_*`` 상수 중 하나.
+
+    Returns:
+        마커가 있는 종목코드 집합.
+    """
     return {r[0] for r in fetchall(
         con, "SELECT code FROM backfill_markers WHERE source=?", (source,))}
 
@@ -660,6 +722,13 @@ def universe_query(*, all_codes: bool, top_n: int) -> tuple[str, dict]:
 
     ``dart_earnings`` 와 ``naver_consensus`` 가 이 문자열을 각자 한 벌씩 들고 있었다.
     유동성 창(90일)과 ADV 정의는 연구 결정이라 한 군데에만 있어야 한다.
+
+    Args:
+        all_codes: ``True`` 면 ``daily_bars`` 전 종목.
+        top_n: ``all_codes`` 가 아닐 때 고를 상위 종목 수.
+
+    Returns:
+        ``(sql, params)`` — ``params`` 는 ``%(n)s`` 이름 자리표시자용 dict(전 종목이면 빈 dict).
     """
     if all_codes:
         return "SELECT DISTINCT code FROM daily_bars ORDER BY code", {}
@@ -693,6 +762,22 @@ def _upsert(
     ``on_conflict="nothing"`` 은 기존 행을 보존한다. 폐지 종목 시세 백필처럼
     "이미 있으면 그게 더 신뢰할 수 있는 값"인 경우에 쓴다 — 키움 실측 거래대금을
     네이버 근사치로 덮어쓰지 않기 위함(``naver_delisted_bars``).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        table: 대상 테이블 이름.
+        cols: ``records`` 튜플의 컬럼 순서.
+        records: 넣을 행들. 비면 0 을 돌려준다.
+        pk_cols: Postgres ``ON CONFLICT`` 충돌 키(sqlite 는 테이블의 실제 PK 를 쓴다).
+        on_conflict: ``"update"``(덮어쓰기) 또는 ``"nothing"``(기존 행 보존).
+
+    Returns:
+        ``"update"`` 면 넘긴 행 수(Postgres 는 배치 안 중복 키를 합친 뒤의 수),
+        ``"nothing"`` 이면 실제로 삽입된 행 수.
+
+    Raises:
+        ValueError: ``on_conflict`` 가 ``"update"``/``"nothing"`` 이 아닐 때.
+        Exception: Postgres 실행 실패는 롤백한 뒤 그대로 다시 올린다.
     """
     if on_conflict not in ("update", "nothing"):
         raise ValueError(f"on_conflict must be 'update' or 'nothing', got {on_conflict!r}")
@@ -744,7 +829,7 @@ def _upsert(
                 # 페이지마다 rowcount 를 **누적**한다. execute_values 에 전체를 한
                 # 문장으로 넘기면(page_size=len(records)) rowcount 는 정확하지만
                 # 클라이언트가 records 전체를 하나의 SQL 문자열로 mogrify 하므로,
-                # 큰 백필(예: sync_to_timescale --days 3650)에서 수 GB 짜리 문장이
+                # 큰 백필(예: 수년치 전종목 일괄 적재)에서 수 GB 짜리 문장이
                 # 만들어진다. 페이지를 두되 각 페이지의 rowcount 를 더하면 둘 다
                 # 지킨다 — 기본값(100)에 그냥 맡기면 마지막 배치만 반영돼
                 # "13,316행 기록"이라 보고해놓고 실제로는 0행인 일이 생긴다(실측).
@@ -773,7 +858,14 @@ def _upsert(
 
 
 def to_int(s: object) -> int:
-    """Kiwoom numeric strings (``'+322500'``, ``'-1979879'``, ``''``) → int."""
+    """Kiwoom numeric strings (``'+322500'``, ``'-1979879'``, ``''``) → int.
+
+    Args:
+        s: 부호 붙은 숫자 문자열(또는 아무 값).
+
+    Returns:
+        정수 값. 파싱할 수 없으면 0.
+    """
     text = str(s or "").replace("+", "").strip()
     try:
         return int(text)
@@ -782,6 +874,14 @@ def to_int(s: object) -> int:
 
 
 def to_float(s: object) -> float:
+    """Kiwoom numeric strings (``'+1.75'``, ``'-3.09'``, ``''``) → float.
+
+    Args:
+        s: 부호 붙은 숫자 문자열(또는 아무 값).
+
+    Returns:
+        실수 값. 파싱할 수 없으면 0.0 — "없음" 을 구분해야 하면 :func:`to_float_or_none`.
+    """
     text = str(s or "").replace("+", "").strip()
     try:
         return float(text)
@@ -796,6 +896,13 @@ def to_float_or_none(s: object) -> float | None:
     "값이 0" 과 "값이 없음" 이 다른 재무·컨센서스 필드용이다(0.0 으로 뭉개면
     커버리지 없는 종목이 목표주가 0원으로 보인다). dart_earnings 와
     naver_consensus 가 같은 6줄을 한 벌씩 들고 있었다.
+
+    Args:
+        s: 콤마가 섞일 수 있는 숫자 문자열(또는 아무 값).
+
+    Returns:
+        실수 값, 파싱할 수 없으면 ``None``. 거짓 값(``None``·``""``·``0``)은
+        빈 문자열로 바뀌므로 ``None`` 이 된다.
     """
     text = str(s or "").replace(",", "").strip()
     try:
@@ -817,6 +924,12 @@ def date_days_ago(days: int) -> str:
     `combined.sd_cutoff`)은 감싸지 않았다. 그 둘에 빈 문자열 규약을 잘못 적용하면
     ``--days 0`` 에서 창 필터가 통째로 풀리고, Postgres 는 ``date >= ''`` 를
     ``invalid input syntax for type date`` 로 거절한다.
+
+    Args:
+        days: 며칠 전인지(0 이면 오늘).
+
+    Returns:
+        ``YYYYMMDD`` 날짜 문자열.
     """
     return (date.today() - timedelta(days=days)).strftime("%Y%m%d")
 
@@ -826,6 +939,12 @@ def days_ago(days: int) -> str:
 
     "N일치만 보관" 처럼 0 을 "전량"으로 읽는 호출부용이다. 항상 날짜가 필요하면
     :func:`date_days_ago` 를 쓴다.
+
+    Args:
+        days: 며칠 전인지. 0 이하면 창 없음.
+
+    Returns:
+        ``YYYYMMDD`` 날짜 문자열, ``days <= 0`` 이면 빈 문자열.
     """
     return date_days_ago(days) if days > 0 else ""
 
@@ -835,6 +954,16 @@ def progress_line(i: int, total: int, started: float, stats: dict[str, int], det
 
     여섯 콜렉터가 같은 elapsed/rate/ETA 산술을 한 벌씩 들고 있었고 다른 건 가운데
     ``detail`` 조각뿐이었다. ``started`` 는 ``time.monotonic()`` 기준값이다.
+
+    Args:
+        i: 지금까지 처리한 종목 수.
+        total: 전체 종목 수.
+        started: 스윕 시작 시각(``time.monotonic()``).
+        stats: ``done``·``skipped``·``failed`` 키를 가진 집계.
+        detail: 가운데에 넣을 종목별 설명.
+
+    Returns:
+        들여쓰기된 진행 로그 한 줄.
     """
     elapsed = time.monotonic() - started
     rate = i / elapsed if elapsed else 0
@@ -847,13 +976,29 @@ _STOCKS_COLS = ["code", "name", "market", "sector", "kind"]
 
 
 def upsert_stocks(con: Any, stocks: list[dict]) -> int:
-    """Insert/replace stock master rows. Returns the number written."""
+    """Insert/replace stock master rows. Returns the number written.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        stocks: ``code``·``name``·``market``·``sector``·``kind`` 키를 가진 dict 들(없는 키는 NULL).
+
+    Returns:
+        넘긴 행 수.
+    """
     records = [tuple(s.get(c) for c in _STOCKS_COLS) for s in stocks]
     return _upsert(con, "stocks", _STOCKS_COLS, records, pk_cols=("code",))
 
 
 def upsert_supply_demand(con: Any, records: list[tuple]) -> int:
-    """Insert/replace supply_demand rows (tuples ordered by SUPPLY_DEMAND_COLUMNS)."""
+    """Insert/replace supply_demand rows (tuples ordered by SUPPLY_DEMAND_COLUMNS).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``SUPPLY_DEMAND_COLUMNS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "supply_demand", SUPPLY_DEMAND_COLUMNS, records)
 
 
@@ -861,6 +1006,17 @@ def upsert_daily_bars(con: Any, records: list[tuple], table: str = "daily_bars")
     """Insert/replace daily_bars rows (tuples ordered by DAILY_BAR_COLUMNS).
 
     ``table="daily_bars_raw"`` 는 무수정 주가(026) — 같은 컬럼, source 기본값만 다르다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``DAILY_BAR_COLUMNS`` 순서의 행들.
+        table: ``"daily_bars"`` 또는 ``"daily_bars_raw"``.
+
+    Returns:
+        기록한 행 수.
+
+    Raises:
+        ValueError: ``table`` 이 위 둘이 아닐 때.
     """
     if table not in ("daily_bars", "daily_bars_raw"):
         raise ValueError(f"unexpected table {table!r}")
@@ -871,7 +1027,15 @@ CORPORATE_ACTION_COLUMNS = ["code", "date", "upd_stkpc_tp", "upd_rt", "kind"]
 
 
 def upsert_corporate_actions(con: Any, records: list[tuple]) -> int:
-    """Insert/replace corporate_actions rows (027, tuples ordered by CORPORATE_ACTION_COLUMNS)."""
+    """Insert/replace corporate_actions rows (027, tuples ordered by CORPORATE_ACTION_COLUMNS).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``CORPORATE_ACTION_COLUMNS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "corporate_actions", CORPORATE_ACTION_COLUMNS, records)
 
 
@@ -887,12 +1051,28 @@ _CREDIT_BALANCE_COLS = [
 
 
 def upsert_short_selling(con: Any, records: list[tuple]) -> int:
-    """Insert/replace short_selling rows."""
+    """Insert/replace short_selling rows.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_SHORT_SELLING_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "short_selling", _SHORT_SELLING_COLS, records)
 
 
 def upsert_credit_balance(con: Any, records: list[tuple]) -> int:
-    """Insert/replace credit_balance rows."""
+    """Insert/replace credit_balance rows.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_CREDIT_BALANCE_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "credit_balance", _CREDIT_BALANCE_COLS, records)
 
 
@@ -902,7 +1082,15 @@ _SECTOR_INDEX_COLS = [
 
 
 def upsert_sector_index(con: Any, records: list[tuple]) -> int:
-    """Insert/replace sector_index rows."""
+    """Insert/replace sector_index rows.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_SECTOR_INDEX_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "sector_index", _SECTOR_INDEX_COLS, records)
 
 
@@ -924,6 +1112,14 @@ def upsert_shares_outstanding(
 
     키움 행은 그날 받은 스냅숏이라 ``knowledge_date`` = ``date`` 로 넣는다(2026-11-02~). 그 전 키움 행은 NULL 그대로다
     — 읽는 쪽이 ``coalesce(knowledge_date, date)`` 로 본다(``knowledge_date <= x`` 로 거르면 키움 행이 통째로 빠진다).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``(code, date, shares_outstanding)`` 행들.
+        source: ``kiwoom``/``krx``/``dart`` 등. ``"kiwoom"`` 이면 ``knowledge_date`` 도 함께 쓴다.
+
+    Returns:
+        기록한 행 수.
     """
     if source == "kiwoom":
         return _upsert(
@@ -952,7 +1148,15 @@ _EARNINGS_VALUE_COLS = [c for c in _EARNINGS_COLS if c not in (*_EARNINGS_KEY_CO
 
 
 def _latest_earnings(con: Any, periods: set[str]) -> dict[tuple[str, str], tuple]:
-    """``{(code, period): value tuple}`` for the newest knowledge_date of each key."""
+    """``{(code, period): value tuple}`` for the newest knowledge_date of each key.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        periods: 조회할 ``'YYYYQn'`` 분기들. 비면 빈 dict.
+
+    Returns:
+        ``(code, period)`` → ``_EARNINGS_VALUE_COLS`` 순서 값 튜플.
+    """
     if not periods:
         return {}
     ph = ",".join(["%s" if _is_pg(con) else "?"] * len(periods))
@@ -982,6 +1186,13 @@ def upsert_earnings(con: Any, records: list[tuple]) -> int:
     recent quarters for every code each weekday, and versioning those unchanged
     re-reads would add ~2,600 identical rows per quarter per day. Returns the number
     of rows actually written.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_EARNINGS_COLS`` 순서의 행들.
+
+    Returns:
+        최신 버전과 값이 달라 실제로 기록한 행 수.
     """
     if not records:
         return 0
@@ -1001,20 +1212,31 @@ _CONSENSUS_COLS = [
 
 
 def upsert_consensus(con: Any, records: list[tuple]) -> int:
-    """Insert/replace consensus rows (tuples ordered by _CONSENSUS_COLS)."""
+    """Insert/replace consensus rows (tuples ordered by _CONSENSUS_COLS).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_CONSENSUS_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "consensus", _CONSENSUS_COLS, records)
-
-
-def upsert_daily_bars_adjusted(con: Any, records: list[tuple]) -> int:
-    """Insert/replace daily_bars_adjusted rows (tuples ordered by DAILY_BAR_COLUMNS)."""
-    return _upsert(con, "daily_bars_adjusted", DAILY_BAR_COLUMNS, records)
 
 
 _DELISTED_STOCKS_COLS = ["code", "name", "market", "last_trade_date"]
 
 
 def upsert_delisted_stocks(con: Any, records: list[tuple]) -> int:
-    """Insert/replace delisted_stocks rows (tuples ordered by _DELISTED_STOCKS_COLS)."""
+    """Insert/replace delisted_stocks rows (tuples ordered by _DELISTED_STOCKS_COLS).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_DELISTED_STOCKS_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "delisted_stocks", _DELISTED_STOCKS_COLS, records, pk_cols=("code",))
 
 
@@ -1035,6 +1257,13 @@ def upsert_news_articles(con: Any, records: list[tuple]) -> int:
     of piling up duplicates, which is the bug this table exists to avoid
     (krx-news-rest-api's Redis cache used the full article JSON as the dedup
     key, so ``collected_at`` alone made every re-crawl look like a new row).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_NEWS_ARTICLE_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
     """
     return _upsert(con, "news_articles", _NEWS_ARTICLE_COLS, records, pk_cols=("id", "published_at"))
 
@@ -1043,7 +1272,15 @@ _NEWS_ARTICLE_TICKERS_COLS = ["article_id", "ticker"]
 
 
 def upsert_news_article_tickers(con: Any, records: list[tuple]) -> int:
-    """Insert/replace news_article_tickers rows (tuples ordered by (article_id, ticker))."""
+    """Insert/replace news_article_tickers rows (tuples ordered by (article_id, ticker)).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``(article_id, ticker)`` 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(
         con, "news_article_tickers", _NEWS_ARTICLE_TICKERS_COLS, records,
         pk_cols=("article_id", "ticker"),
@@ -1057,6 +1294,13 @@ def insert_news_company_feed(con: Any, records: list[tuple]) -> int:
     """news_company_feed 쌍을 넣는다 — 이미 있는 쌍은 그대로 둔다(처음 본 시각을 지킨다).
 
     tuples ordered by ``_NEWS_COMPANY_FEED_COLS``. 반환값은 실제로 새로 들어간 행 수.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_NEWS_COMPANY_FEED_COLS`` 순서의 행들.
+
+    Returns:
+        새로 삽입된 행 수.
     """
     return _upsert(
         con, "news_company_feed", _NEWS_COMPANY_FEED_COLS, records,
@@ -1070,7 +1314,15 @@ _NEWS_COMPANY_FEED_FETCHES_COLS = [
 
 
 def upsert_news_company_feed_fetches(con: Any, records: list[tuple]) -> int:
-    """종목별 수집 원장 행(tuples ordered by ``_NEWS_COMPANY_FEED_FETCHES_COLS``)."""
+    """종목별 수집 원장 행(tuples ordered by ``_NEWS_COMPANY_FEED_FETCHES_COLS``).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_NEWS_COMPANY_FEED_FETCHES_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(
         con, "news_company_feed_fetches", _NEWS_COMPANY_FEED_FETCHES_COLS, records,
         pk_cols=("code", "run_started"),
@@ -1091,6 +1343,13 @@ def upsert_disclosures(con: Any, records: list[tuple]) -> int:
     upsert's conflict target. sqlite ignores ``pk_cols`` here and upserts on
     the table's own ``id``-only PRIMARY KEY (see SCHEMA above), matching
     :func:`upsert_news_articles`.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_DISCLOSURES_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
     """
     return _upsert(con, "disclosures", _DISCLOSURES_COLS, records, pk_cols=("id", "published_at"))
 
@@ -1111,6 +1370,13 @@ def upsert_news_judgments(con: Any, records: list[tuple]) -> int:
     보존한다(LLM 출력이 확률적이라 재실행마다 값이 달라질 수 있는데, 그걸
     덮어쓰면 "그 시점에 실제로 어떤 판단이 있었는지"라는 point-in-time
     기록이 흔들린다).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_NEWS_JUDGMENTS_COLS`` 순서의 행들.
+
+    Returns:
+        새로 삽입된 행 수.
     """
     return _upsert(con, "news_judgments", _NEWS_JUDGMENTS_COLS, records,
                    pk_cols=("source_type", "source_id", "ticker", "prompt_version"),
@@ -1127,6 +1393,13 @@ def insert_earnings_disclosures(con: Any, records: list[tuple]) -> int:
     ``on_conflict="nothing"`` — 행은 그 (code, period, kind) 의 **가장 이른** 원본 공시다.
     짧은 창으로 다시 훑으면 같은 분기의 두 번째 잠정(삼성전자의 말일 확정치)만 보일 수 있는데,
     그걸로 덮으면 "알려진 날" 이 늦어진다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_EARNINGS_DISCLOSURES_COLS`` 순서의 행들.
+
+    Returns:
+        새로 삽입된 행 수.
     """
     return _upsert(con, "earnings_disclosures", _EARNINGS_DISCLOSURES_COLS, records,
                    pk_cols=("code", "period", "kind"), on_conflict="nothing")
@@ -1147,6 +1420,13 @@ def upsert_earnings_dart_doc(con: Any, records: list[tuple]) -> int:
 
     같은 PK 가 한 배치에 둘이면 접수번호가 늦은 행이 남도록 정렬해 넘긴다 — ``_upsert`` 의 Postgres 경로는
     배치 안 중복 키에서 뒤에 온 행을 살린다(CardinalityViolation 방지, 4e2de05).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``EARNINGS_DART_DOC_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
     """
     i = EARNINGS_DART_DOC_COLS.index("rcept_no")
     return _upsert(con, "earnings_dart_doc", EARNINGS_DART_DOC_COLS, sorted(records, key=lambda r: r[i]),
@@ -1158,7 +1438,15 @@ _WICS_MEMBERSHIP_COLS = ["date", "code", "sector_cd", "sector_nm", "industry_cd"
 
 
 def upsert_wics_membership(con: Any, records: list[tuple]) -> int:
-    """wics_membership 행(_WICS_MEMBERSHIP_COLS 순서) upsert — (date, code) 스냅샷이라 재실행 멱등."""
+    """wics_membership 행(_WICS_MEMBERSHIP_COLS 순서) upsert — (date, code) 스냅샷이라 재실행 멱등.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_WICS_MEMBERSHIP_COLS`` 순서의 행들.
+
+    Returns:
+        기록한 행 수.
+    """
     return _upsert(con, "wics_membership", _WICS_MEMBERSHIP_COLS, records, pk_cols=("date", "code"))
 
 
@@ -1167,12 +1455,28 @@ _INDEX_CONSTITUENTS_COLS = ["index_name", "effective_date", "code", "isin", "nam
 
 
 def insert_index_changes(con: Any, records: list[tuple]) -> int:
-    """index_changes 행(_INDEX_CHANGES_COLS 순서) — 공지가 근거라 이미 있으면 그대로 둔다."""
+    """index_changes 행(_INDEX_CHANGES_COLS 순서) — 공지가 근거라 이미 있으면 그대로 둔다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_INDEX_CHANGES_COLS`` 순서의 행들.
+
+    Returns:
+        새로 삽입된 행 수.
+    """
     return _upsert(con, "index_changes", _INDEX_CHANGES_COLS, records,
                    pk_cols=("index_name", "effective_date", "action", "code"), on_conflict="nothing")
 
 
 def insert_index_constituents(con: Any, records: list[tuple]) -> int:
-    """index_constituents 행(_INDEX_CONSTITUENTS_COLS 순서) — 이미 있으면 그대로 둔다."""
+    """index_constituents 행(_INDEX_CONSTITUENTS_COLS 순서) — 이미 있으면 그대로 둔다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``_INDEX_CONSTITUENTS_COLS`` 순서의 행들.
+
+    Returns:
+        새로 삽입된 행 수.
+    """
     return _upsert(con, "index_constituents", _INDEX_CONSTITUENTS_COLS, records,
                    pk_cols=("index_name", "effective_date", "code"), on_conflict="nothing")

@@ -81,6 +81,14 @@ def collect(
             단일일 조회 API 가 아니라 "이 종목의 최신 거래일 행이 DB 에 이미
             있나" 한 줄이고, 그게 `codes_current_as_of` 다. 그 전까지는 새 데이터가
             존재할 수 없는 일요일에도 175,266행을 다시 쓰며 48.6분을 태웠다.
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        stocks: 수집 대상 종목 dict 목록(``code``·``name``).
+        progress_every: 진행 줄을 찍을 종목 간격.
+
+    Returns:
+        ``done``·``skipped``·``failed``·``daily_rows``·``sd_rows`` 카운터. 종목별 예외
+        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다.
     """
     base_dt = time.strftime("%Y%m%d")
     # date_days_ago(=항상 날짜): 여기도 원래 days>0 가드가 없었다. daily_cutoff 와
@@ -103,6 +111,7 @@ def collect(
     sd_buffer: list[tuple] = []
 
     def flush() -> None:
+        """쌓인 일봉·수급 버퍼를 upsert 하고 비운다(행 수는 ``stats`` 에 누적)."""
         if daily_buffer:
             stats["daily_rows"] += upsert_daily_bars(con, daily_buffer)
             daily_buffer.clear()
@@ -166,6 +175,14 @@ def collect(
 
 
 def main() -> int:
+    """``kq-collect-both`` CLI 진입점 — 일봉+수급 통합 전종목 스윕.
+
+    Returns:
+        :func:`.kiwoom_cli.sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+
+    Raises:
+        RuntimeError: 대상 종목이 0건일 때(:func:`.kiwoom_cli.build_universe`).
+    """
     parser = add_common_args(
         argparse.ArgumentParser(description="키움 일봉+수급 통합 SQLite 수집기"))
     parser.add_argument(

@@ -83,7 +83,14 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 def _kst_today(now: datetime | None = None) -> str:
-    """KST 기준 오늘(``YYYYMMDD``). ``now`` 가 naive 면 UTC 로 본다(컨테이너 시계)."""
+    """KST 기준 오늘(``YYYYMMDD``). ``now`` 가 naive 면 UTC 로 본다(컨테이너 시계).
+
+    Args:
+        now: 기준 시각(테스트 주입용). 비우면 현재 UTC 시각.
+
+    Returns:
+        KST 날짜 ``YYYYMMDD``.
+    """
     if now is None:
         now = datetime.now(timezone.utc)
     elif now.tzinfo is None:
@@ -93,6 +100,19 @@ def _kst_today(now: datetime | None = None) -> str:
 
 @dataclass(frozen=True)
 class Judgment:
+    """검증을 통과한 LLM 판단 한 건(:func:`parse_judgment` 결과).
+
+    Attributes:
+        event_type: :data:`EVENT_TYPES` 중 하나.
+        sentiment_direction: -1(부정)·0(중립)·1(긍정).
+        related_codes: 같이 움직일 만한 동일 테마 종목코드.
+        is_stale_repeat: 이미 알려진 재탕 재료인가.
+        first_seen_date: 재탕이면 최초로 본 날짜 ``YYYYMMDD``, 아니면 ``None``.
+        price_impact_likely: 단기(수일 내) 가격 영향 가능성.
+        rationale: 판단 근거 한두 문장.
+        confidence: LLM 자체 확신도 0~100.
+    """
+
     event_type: str
     sentiment_direction: int
     related_codes: list[str]
@@ -132,6 +152,13 @@ def build_prompt(item: dict, prior_context: list[dict]) -> str:
     """LLM에 넘길 user 메시지(건마다 다른 부분만). item={ticker,title,content,published_at}.
 
     고정 지시문은 :data:`SYSTEM_PROMPT` 에 있다.
+
+    Args:
+        item: ``ticker``·``title``·``content``·``published_at`` 를 가진 판단 대상.
+        prior_context: :func:`_prior_context` 의 최근 판단 이력(``date``·``rationale``).
+
+    Returns:
+        줄바꿈으로 이은 user 메시지 본문.
     """
     lines = [
         f"종목코드: {item['ticker']}",
@@ -156,6 +183,12 @@ def _strip_code_fence(text: str) -> str:
     잡힌다. 문자열이 아니면 그대로 반환해 아래 json.loads가 기존과
     동일하게 TypeError를 내게 둔다(이 함수가 새 실패 모드를 만들지
     않는다).
+
+    Args:
+        text: LLM 응답 텍스트(문자열이 아닐 수도 있다).
+
+    Returns:
+        펜스를 벗기고 앞뒤 공백을 없앤 문자열. 문자열이 아니면 입력 그대로.
     """
     if not isinstance(text, str):
         return text
@@ -171,6 +204,12 @@ def parse_judgment(llm_response: str) -> Judgment | None:
 
     실패를 예외로 올리지 않는다 — 확률적 모델의 이상 출력은 버그가 아니라
     예상된 잡음이고, 호출부(collect())가 이 항목만 스킵하고 넘어가야 한다.
+
+    Args:
+        llm_response: LLM 응답 텍스트(코드펜스가 씌워져 있어도 된다).
+
+    Returns:
+        모든 필드가 검증을 통과하면 :class:`Judgment`, 아니면 ``None``.
     """
     try:
         data = json.loads(_strip_code_fence(llm_response))
@@ -255,6 +294,13 @@ def _pending_items(con: Any, since: str) -> list[tuple[str, str, dict]]:
 
     news_articles는 news_article_tickers로 여러 종목에 걸릴 수 있어 조인,
     disclosures는 ticker 컬럼 하나로 충분(1:1, news_dart.py 기존 설계와 동일).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        since: ``YYYY-MM-DD`` — ``published_at`` 하한(포함).
+
+    Returns:
+        ``(source_type, source_id, item)`` 목록 — 공시가 먼저, 뉴스가 뒤.
     """
     out: list[tuple[str, str, dict]] = []
     rows = fetchall(con,
@@ -293,6 +339,14 @@ def _prior_context(con: Any, ticker: str, cutoff: str) -> list[dict]:
     날짜 하한을 SQL 함수(sqlite ``date()``) 대신 **파이썬에서 미리 계산해
     문자열로 넘긴다** — ``storage.date_days_ago()``와 같은 이유(Postgres/sqlite
     둘 다 이해하는 건 리터럴 비교뿐, 방언별 날짜 함수가 아니다).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        ticker: 종목코드.
+        cutoff: ``YYYYMMDD`` — ``knowledge_date`` 하한(포함).
+
+    Returns:
+        최신순 최대 5건의 ``{"date", "rationale"}`` 목록.
     """
     rows = fetchall(con,
         "SELECT knowledge_date, rationale FROM news_judgments "
@@ -313,6 +367,14 @@ def build_request(custom_id: str, prompt: str, model_id: str) -> dict:
     max_tokens 가 생각에 먹혀 빈 응답이 난다(swing-it 파일럿 2026-10-08: 500건 중 320건).
     temperature 는 5.5 가 받지 않는다. max_tokens=512 는 rationale(한두 문장) + related_codes
     배열을 포함한 JSON 응답에 여유 있게 맞춘 값이다.
+
+    Args:
+        custom_id: 배치 안 요청 id(``r<번호>`` — 원장 ``items`` 의 인덱스).
+        prompt: :func:`build_prompt` 의 user 메시지.
+        model_id: Claude 모델 id.
+
+    Returns:
+        ``custom_id``·``params`` 를 가진 Message Batches 요청 dict.
     """
     return {
         "custom_id": custom_id,
@@ -329,15 +391,54 @@ def build_request(custom_id: str, prompt: str, model_id: str) -> dict:
 
 @dataclass(frozen=True)
 class BatchResult:
+    """배치 결과 한 건.
+
+    Attributes:
+        custom_id: 요청 때 붙인 id(``r<번호>``).
+        text: 응답 텍스트. 실패·만료·취소면 ``None``.
+        usage: :data:`USAGE_FIELDS` 별 토큰 수(실패 건은 빈 dict).
+    """
+
     custom_id: str
     text: str | None          # None = errored/expired/canceled — 다음 실행이 다시 판단한다
     usage: dict[str, int]
 
 
 class BatchAPI(Protocol):
-    def submit(self, requests: list[dict]) -> str: ...
-    def ended_at(self, batch_id: str) -> str | None: ...   # None = 아직 처리 중
-    def results(self, batch_id: str) -> Iterable[BatchResult]: ...
+    """Message Batches 접근 인터페이스 — 운영은 :class:`ClaudeBatchAPI`, 테스트는 가짜."""
+
+    def submit(self, requests: list[dict]) -> str:
+        """배치를 만든다.
+
+        Args:
+            requests: :func:`build_request` 요청 목록.
+
+        Returns:
+            배치 id.
+        """
+        ...
+
+    def ended_at(self, batch_id: str) -> str | None:
+        """배치 종료 시각.
+
+        Args:
+            batch_id: 배치 id.
+
+        Returns:
+            종료 시각 ISO 문자열. None = 아직 처리 중.
+        """
+        ...
+
+    def results(self, batch_id: str) -> Iterable[BatchResult]:
+        """끝난 배치의 결과.
+
+        Args:
+            batch_id: 배치 id.
+
+        Returns:
+            요청마다 하나씩의 :class:`BatchResult`.
+        """
+        ...
 
 
 class ClaudeBatchAPI:
@@ -350,21 +451,53 @@ class ClaudeBatchAPI:
     """
 
     def __init__(self, api_key: str) -> None:
+        """SDK 클라이언트를 만든다(``anthropic`` 은 이 경로에서만 import).
+
+        Args:
+            api_key: Anthropic API 키.
+        """
         import anthropic  # noqa: PLC0415 — optional dep, only needed for this path
 
         self._client = anthropic.Anthropic(api_key=api_key)
 
     def submit(self, requests: list[dict]) -> str:
+        """재시도 없이(``max_retries=0``) 배치를 만든다.
+
+        Args:
+            requests: :func:`build_request` 요청 목록.
+
+        Returns:
+            배치 id.
+
+        Raises:
+            anthropic.APIError: 생성 실패 — 재시도하지 않고 그대로 올린다(이중 과금 방지).
+        """
         return self._client.with_options(max_retries=0).messages.batches.create(
             requests=requests).id
 
     def ended_at(self, batch_id: str) -> str | None:
+        """배치가 끝났으면 종료 시각(UTC ISO), 아직이면 ``None``.
+
+        Args:
+            batch_id: 배치 id.
+
+        Returns:
+            ``processing_status == "ended"`` 면 UTC ISO 문자열, 아니면 ``None``.
+        """
         batch = self._client.messages.batches.retrieve(batch_id)
         if batch.processing_status != "ended":
             return None
         return batch.ended_at.astimezone(timezone.utc).isoformat()
 
     def results(self, batch_id: str) -> Iterable[BatchResult]:
+        """끝난 배치의 결과를 하나씩 내준다.
+
+        Args:
+            batch_id: 배치 id.
+
+        Yields:
+            :class:`BatchResult` — ``succeeded`` 가 아니면 ``text=None``·빈 ``usage``.
+        """
         for r in self._client.messages.batches.results(batch_id):
             if r.result.type != "succeeded":
                 yield BatchResult(r.custom_id, None, {})
@@ -376,7 +509,14 @@ class ClaudeBatchAPI:
 
 
 def _open_batches(con: Any) -> list[tuple[str, str, str, list]]:
-    """원장에서 아직 수거하지 않은 배치 — (batch_id, model_id, prompt_version, items)."""
+    """원장에서 아직 수거하지 않은 배치 — (batch_id, model_id, prompt_version, items).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+
+    Returns:
+        제출 순 목록. ``items`` 는 ``[source_type, source_id, ticker]`` 목록으로 디코드한 값.
+    """
     rows = fetchall(con,
         "SELECT batch_id, model_id, prompt_version, items FROM news_judge_batches "
         "WHERE collected_at IS NULL ORDER BY submitted_at")
@@ -391,6 +531,12 @@ def _collect_ended(con: Any, api: BatchAPI, today: str, stats: dict[str, int]) -
     쓰고 나서 찍는다 — 그 사이에 죽으면 다음 실행이 같은 배치를 다시 수거하는데,
     upsert 가 ``on_conflict="nothing"`` 이라 같은 판단이 두 번 들어가지 않는다.
     judged_at = 배치 종료 시각(API 가 준 값) — 결과가 실제로 존재하게 된 시각이다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        api: 배치 API.
+        today: ``knowledge_date`` 로 쓸 ``YYYYMMDD``.
+        stats: 제자리로 누적할 카운터(``judged``·``parse_failures``·``api_failures``·usage).
     """
     for batch_id, model_id, prompt_version, items in _open_batches(con):
         ended_at = api.ended_at(batch_id)
@@ -440,6 +586,22 @@ def collect(
     v1(동기 루프)과 달라진 점: 같은 배치 안 기사끼리는 서로의 판단을 ``_prior_context`` 로
     못 본다 — 같은 날 같은 종목의 재탕은 ``is_stale_repeat`` 로 덜 잡힌다. 이전 실행들의
     판단은 그대로 보인다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        api: 배치 API.
+        model_id: Claude 모델 id.
+        today: ``YYYYMMDD``. 비우면 KST 오늘(:func:`_kst_today`).
+        poll_timeout_s: 배치를 기다리는 최대 초.
+        poll_interval_s: 폴링 간격(초).
+        sleep: 대기 함수(테스트 주입용).
+        clock: 단조 시계(테스트 주입용).
+
+    Returns:
+        위 stats dict.
+
+    Raises:
+        Exception: ``api.submit`` 실패는 잡지 않는다 — 태스크를 실패시키고 다음 실행이 다시 낸다.
     """
     today = today or _kst_today()
     today_dt = datetime.strptime(today, "%Y%m%d")
@@ -482,6 +644,14 @@ def collect(
 
 
 def main() -> int:
+    """뉴스/공시 LLM 판단 CLI 진입점.
+
+    Returns:
+        API 실패 건이 있으면 1, 아니면 0(못 기다린 배치는 실패가 아니다).
+
+    Raises:
+        SystemExit: ``ANTHROPIC_API_KEY`` 가 없을 때.
+    """
     ap = argparse.ArgumentParser(description="뉴스/공시 LLM 판단 (Message Batches)")
     ap.add_argument("--db", default=None, help="DSN (postgresql://... 또는 sqlite 경로)")
     ap.add_argument("--model-id", default=MODEL_ID, help="Claude 모델 ID — Haiku 5.5 만 쓴다")

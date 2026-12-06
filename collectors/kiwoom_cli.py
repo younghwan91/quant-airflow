@@ -29,9 +29,13 @@ def add_common_args(
     """전종목 스윕 콜렉터가 공통으로 받는 플래그를 붙인다.
 
     Args:
+        parser: 플래그를 붙일 파서(제자리 수정).
         all_kinds: ``--all-kinds`` 를 노출할지. ``listed_shares`` 는 보통주만
             받으므로 끈다 — 플래그가 없으면 :func:`build_universe` 가 보통주
             필터를 항상 적용한다.
+
+    Returns:
+        같은 ``parser``(연쇄 호출용).
     """
     parser.add_argument("--prod", action="store_true", help="실서버 사용 (기본: 모의)")
     parser.add_argument("--market", choices=["kospi", "kosdaq", "all"], default="all")
@@ -54,6 +58,12 @@ def open_session(args: argparse.Namespace) -> tuple[Any, Any]:
 
     ``max_retries=5``: 장시간 단일-TR 반복이라 보수적으로 — 약간 느린 속도와
     넉넉한 재시도로 429 를 흡수한다.
+
+    Args:
+        args: :func:`add_common_args` 로 파싱한 인자(``db``·``prod``·``rate``).
+
+    Returns:
+        ``(con, api)`` — DB 연결과 키움 API 클라이언트.
     """
     con = connect(args.db)
     api = make_api(is_mock=not args.prod, rate_limit=args.rate, max_retries=5)
@@ -65,6 +75,18 @@ def build_universe(api: Any, con: Any, args: argparse.Namespace) -> list[dict]:
 
     ``--all-kinds`` 를 안 받는 콜렉터(플래그 자체가 없는 경우)는 항상 보통주만
     받는다 — ``getattr`` 기본값이 그 규약이다.
+
+    Args:
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        args: 파싱한 인자(``market``·``limit``·선택적 ``all_kinds``).
+
+    Returns:
+        수집 대상 종목 dict 목록(``--limit`` 적용 뒤).
+
+    Raises:
+        RuntimeError: 필터 뒤 대상 종목이 0건일 때(빈 유니버스를 성공으로 넘기지 않는다).
+            ``fetch_stock_list`` 가 시장별 빈 응답에서 던지는 예외도 그대로 올라간다.
     """
     # 지연 import: ``supply_demand`` 는 이 모듈을 자기 main() 에서 쓰므로 최상단에서
     # 끌어오면 순환한다. 유니버스 함수의 정본은 그쪽이라 옮기지 않고 여기서 늦춘다.
@@ -89,6 +111,11 @@ def print_banner(args: argparse.Namespace, stocks: list[dict], window: str = "")
 
     DSN 은 반드시 :func:`.config.mask_dsn` 을 거친다 — 그대로 찍으면 비밀번호가
     Airflow 태스크 로그와 CI 스크롤백에 평문으로 남는다(실측).
+
+    Args:
+        args: 파싱한 인자(``prod``·``market``·``db``).
+        stocks: 수집 대상 종목 목록(개수만 쓴다).
+        window: 배너 끝에 붙일 수집 창 설명. 비우면 생략.
     """
     server = "실서버" if args.prod else "모의"
     line = f"🔌 {server} | 시장={args.market} | 종목 {len(stocks)}개"
@@ -119,6 +146,13 @@ def sweep_exit_code(stats: dict[str, int], *, max_fail_ratio: float = MAX_FAIL_R
 
     전부 건너뛴 런(``--resume``/``--update`` 로 이미 최신, 예: ``daily_collection_catchup`` 의
     ``done=0 skip=2638``)은 정상이므로 0 이다.
+
+    Args:
+        stats: ``done``·``failed``·``skipped`` 카운터(없는 키는 0).
+        max_fail_ratio: 실패로 볼 실패율 문턱.
+
+    Returns:
+        프로세스 종료코드 — 0 정상, 1 비정상.
     """
     done, failed, skipped = stats.get("done", 0), stats.get("failed", 0), stats.get("skipped", 0)
     attempted = done + failed

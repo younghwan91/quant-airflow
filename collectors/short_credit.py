@@ -56,13 +56,28 @@ def codes_with_history_back_to(con: Any, depth_cutoff: str) -> set[str]:
     **오래된** 청크를 봐야 해서 하이퍼테이블 대부분을 가로지른다 —
     `daily_bars.codes_current_as_of` 가 실측한 건당 845ms 짜리 모양 그대로다.
     그러면 API 를 한 번도 안 불러도 스킵 판정에만 ~35분이 든다. 집합 하나면 1회다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        depth_cutoff: ``YYYYMMDD`` 깊이 기준일. 이 날짜 이하 행이 있으면 깊이 충분.
+
+    Returns:
+        ``short_selling`` 에 ``depth_cutoff`` 이전 행이 있는 종목코드 집합.
     """
     return {r[0] for r in fetchall(
         con, "SELECT DISTINCT code FROM short_selling WHERE date<=?", (depth_cutoff,))}
 
 
 def codes_with_rows_since(con: Any, cutoff: str) -> set[str]:
-    """``cutoff`` 이후 공매도 행이 있는 코드 집합 — ``--resume`` 의 대량 판정."""
+    """``cutoff`` 이후 공매도 행이 있는 코드 집합 — ``--resume`` 의 대량 판정.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        cutoff: ``YYYYMMDD`` 기준일(포함).
+
+    Returns:
+        ``short_selling`` 에 ``cutoff`` 이후 행이 있는 종목코드 집합.
+    """
     return {r[0] for r in fetchall(
         con, "SELECT DISTINCT code FROM short_selling WHERE date>=?", (cutoff,))}
 
@@ -90,11 +105,33 @@ def codes_with_rows_since(con: Any, cutoff: str) -> set[str]:
 #: ka10014 는 애초에 T+0 행을 안 주므로 이 가드가 no-op 이지만, 두 빌더에 같은
 #: 규약을 두어 "미확정 세션은 저장하지 않는다"를 한 곳에서 읽히게 한다.
 def _is_settled(dt: str, today: str) -> bool:
-    """``dt`` 가 확정된 세션인가 — 오늘(미확정) 이전이어야 한다."""
+    """``dt`` 가 확정된 세션인가 — 오늘(미확정) 이전이어야 한다.
+
+    Args:
+        dt: 행의 ``YYYYMMDD`` 날짜(빈 문자열이면 미확정 취급).
+        today: 오늘 ``YYYYMMDD``.
+
+    Returns:
+        ``dt`` 가 비어 있지 않고 ``today`` 보다 앞서면 ``True``.
+    """
     return bool(dt) and dt < today
 
 
 def _build_ss_records(code: str, resp: dict, cutoff: str, today: str) -> list[tuple]:
+    """ka10014 공매도추이 응답을 ``short_selling`` upsert 행으로 바꾼다.
+
+    ``cutoff`` 이전과 미확정 세션(:func:`_is_settled`)은 버린다.
+
+    Args:
+        code: 종목코드.
+        resp: ka10014 응답(``shrts_trnsn`` 목록).
+        cutoff: ``YYYYMMDD`` 창 시작일(포함).
+        today: 오늘 ``YYYYMMDD`` — 이 날짜 이후 행은 미확정이라 뺀다.
+
+    Returns:
+        ``(code, date, close, volume, short_qty, short_balance, short_ratio,
+        short_avg_price, short_value)`` 튜플 목록.
+    """
     records = []
     for row in resp.get("shrts_trnsn", []) or []:
         dt = row.get("dt", "")
@@ -115,6 +152,20 @@ def _build_ss_records(code: str, resp: dict, cutoff: str, today: str) -> list[tu
 
 
 def _build_cb_records(code: str, resp: dict, cutoff: str, today: str) -> list[tuple]:
+    """ka10013 신용매매동향 응답을 ``credit_balance`` upsert 행으로 바꾼다.
+
+    ``cutoff`` 이전과 미확정 세션(:func:`_is_settled`)은 버린다 — T+0 행은 0 스텁이다.
+
+    Args:
+        code: 종목코드.
+        resp: ka10013 응답(``crd_trde_trend`` 목록).
+        cutoff: ``YYYYMMDD`` 창 시작일(포함).
+        today: 오늘 ``YYYYMMDD`` — 이 날짜 이후 행은 미확정이라 뺀다.
+
+    Returns:
+        ``(code, date, close, new, repay, balance_qty, balance_amt,
+        balance_rate, credit_ratio)`` 튜플 목록.
+    """
     records = []
     for row in resp.get("crd_trde_trend", []) or []:
         dt = row.get("dt", "")
@@ -160,6 +211,14 @@ def collect(
             resume_depth일` 이전까지 이력이 닿아 있는 종목을 건너뛴다. 주간
             깊이 백필 전용이다. `resume` 과 달리 "얼마나 과거까지 있나"를 보므로,
             매일 수집이 최근 구간을 채워둔 상태에서도 의미 있게 걸러진다.
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        stocks: 수집 대상 종목 dict 목록(``code``·``name``).
+        progress_every: 진행 줄을 찍을 종목 간격.
+
+    Returns:
+        ``done``·``skipped``·``failed``·``ss_rows``·``cb_rows`` 카운터.
+        종목별 예외(``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다.
     """
     today = time.strftime("%Y%m%d")
     # date_days_ago(=항상 날짜): 원래 이 자리는 days>0 가드가 없었다. days=0 이면
@@ -177,6 +236,7 @@ def collect(
     cb_buffer: list[tuple] = []
 
     def flush() -> None:
+        """쌓인 공매도·신용 버퍼를 upsert 하고 비운다(행 수는 ``stats`` 에 누적)."""
         if ss_buffer:
             stats["ss_rows"] += upsert_short_selling(con, ss_buffer)
             ss_buffer.clear()
@@ -221,6 +281,14 @@ def collect(
 
 
 def main() -> int:
+    """``kq-collect-sc`` CLI 진입점 — 공매도+신용잔고 전종목 스윕.
+
+    Returns:
+        :func:`.kiwoom_cli.sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+
+    Raises:
+        RuntimeError: 대상 종목이 0건일 때(:func:`.kiwoom_cli.build_universe`).
+    """
     parser = add_common_args(
         argparse.ArgumentParser(description="키움 공매도+신용잔고 SQLite 수집기"))
     parser.add_argument("--days", type=int, default=100, help="최근 N일 (기본 100)")

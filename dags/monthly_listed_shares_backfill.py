@@ -31,7 +31,7 @@
 DART 013 일 때만 찍는다(``dart_shares.py`` 모듈 docstring) — 라벨을 못 읽은 해는 다음 달에 다시 본다.
 
 무인증 아님(DART 키 필요). 키움 토큰을 안 쓰므로 아침 창의 키움 DAG 들과 겹쳐
-돌아도 서로 막지 않는다. DART 일한도는 키 로테이션(`collectors/dart.py`)이 받는다.
+돌아도 서로 막지 않는다. DART 일한도는 키 로테이션(`collectors/dart_shares.py` 의 `_fetch_shares_with_rotation`)이 받는다.
 """
 
 from __future__ import annotations
@@ -65,10 +65,12 @@ TO_YEAR = "2025"
     max_active_runs=1,
     tags=["kr-quant", "collection", "shares", "backfill"],
 )
-def monthly_listed_shares_backfill():
+def monthly_listed_shares_backfill() -> None:
+    """상장 종목 2016~2025 상장주식수를 DART 로 메우는 월간 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def backfill_listed_shares() -> None:
+        """``collectors.dart_shares --listed`` 로 빈 (종목, 연도)를 백필한다."""
         run_collector(
             [
                 sys.executable, "-m", "collectors.dart_shares",

@@ -43,6 +43,16 @@ _CHART_KEY = "stk_dt_pole_chart_qry"
 
 
 def _has_any_rows(con: Any, code: str, table: str = "daily_bars") -> bool:
+    """``table`` 에 ``code`` 의 행이 하나라도 있는가 — ``--resume`` 의 종목별 판정.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        code: 종목코드.
+        table: ``daily_bars`` 또는 ``daily_bars_raw``(호출부 리터럴).
+
+    Returns:
+        행이 있으면 ``True``.
+    """
     return fetchone(con, f"SELECT 1 FROM {table} WHERE code=? LIMIT 1", (code,)) is not None  # noqa: S608 — 리터럴
 
 
@@ -59,13 +69,30 @@ def codes_current_as_of(con: Any, table: str, market_latest: str) -> set[str]:
 
     반환 집합에 없는 코드는 정의상 낡은 것이다(그 날짜 이후 행이 없다) —
     `MAX(date) >= market_latest` 와 의미가 정확히 같다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        table: 대상 테이블 이름(호출부 리터럴).
+        market_latest: ``YYYYMMDD`` 시장 최신 거래일.
+
+    Returns:
+        ``market_latest`` 이후 행이 있는 종목코드 집합.
     """
     sql = f"SELECT DISTINCT code FROM {table} WHERE date >= ?"  # noqa: S608 — table 은 호출부 리터럴
     return {r[0] for r in fetchall(con, sql, (market_latest,))}
 
 
 def _latest_date(con: Any, code: str, table: str = "daily_bars") -> str | None:
-    """Most recent stored bar date for ``code`` (YYYYMMDD), or None if empty."""
+    """Most recent stored bar date for ``code`` (YYYYMMDD), or None if empty.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        code: 종목코드.
+        table: ``daily_bars`` 또는 ``daily_bars_raw``(호출부 리터럴).
+
+    Returns:
+        ``YYYYMMDD`` 문자열(Postgres ``date`` 도 문자열로 맞춘다), 행이 없으면 ``None``.
+    """
     row = fetchone(con, f"SELECT MAX(date) FROM {table} WHERE code=?", (code,))  # noqa: S608 — 리터럴
     v = row[0] if row else None
     if v is None:
@@ -108,6 +135,15 @@ def _market_latest_date(
     읽었다.
 
     프로브가 실패하면 ``base_dt`` 로 물러난다(예전과 동일 — 모르면 전부 받는다).
+
+    Args:
+        api: 키움 API 클라이언트.
+        base_dt: 프로브 기준일 ``YYYYMMDD`` — 프로브 실패·빈 응답 때의 반환값이기도 하다.
+        ref_code: 프로브에 쓸 유동성 큰 종목코드.
+        now_hhmm: 현재 시각 ``HHMM``(테스트 주입용). 비우면 시스템 시각.
+
+    Returns:
+        완료된 최신 거래일 ``YYYYMMDD``. 프로브 예외는 삼키고 ``base_dt`` 를 돌려준다.
     """
     now_hhmm = now_hhmm or time.strftime("%H%M")
     today = time.strftime("%Y%m%d")
@@ -129,6 +165,16 @@ def _market_latest_date(
 
 
 def _row_to_record(code: str, row: dict) -> tuple:
+    """ka10081 일봉 한 행을 ``daily_bars``/``daily_bars_raw`` upsert 튜플로 바꾼다.
+
+    Args:
+        code: 종목코드.
+        row: ka10081 ``stk_dt_pole_chart_qry`` 의 한 행.
+
+    Returns:
+        ``(code, date, open, high, low, close, volume, trade_value)`` — 가격은 부호를 뗀 값,
+        ``trade_value`` 는 원천 단위(백만원) 그대로.
+    """
     # Prices may carry a direction sign (e.g. cur_prc); store absolute price.
     return (
         code,
@@ -157,7 +203,14 @@ EVENT_BITS = {
 
 
 def event_kind(tp: str) -> str:
-    """``"10"`` → ``"bonus+split"``. 숫자가 아니거나 모르는 비트는 그대로 남긴다(버리지 않는다)."""
+    """``"10"`` → ``"bonus+split"``. 숫자가 아니거나 모르는 비트는 그대로 남긴다(버리지 않는다).
+
+    Args:
+        tp: ka10081 ``upd_stkpc_tp`` 문자열.
+
+    Returns:
+        ``+`` 로 이은 종류 이름. 숫자가 아니면 ``raw:<tp>``, 모르는 비트는 ``bit<n>``.
+    """
     if not tp.isdigit():
         return f"raw:{tp}"
     v = int(tp)
@@ -169,7 +222,16 @@ def event_kind(tp: str) -> str:
 
 
 def _row_to_event(code: str, row: dict) -> tuple | None:
-    """수정 이벤트가 찍힌 행이면 (code, dt, tp, upd_rt, kind), 아니면 None (027)."""
+    """수정 이벤트가 찍힌 행이면 (code, dt, tp, upd_rt, kind), 아니면 None (027).
+
+    Args:
+        code: 종목코드.
+        row: ka10081 일봉 한 행.
+
+    Returns:
+        ``corporate_actions`` upsert 튜플(``upd_rt`` 가 비거나 숫자가 아니면 ``None``),
+        ``upd_stkpc_tp`` 가 비었으면 ``None``.
+    """
     tp = (row.get("upd_stkpc_tp") or "").strip()
     if not tp:
         return None
@@ -209,6 +271,17 @@ def collect(
             "그날 실제 가격 × 그날 주식수" 시총이 틀린다.
         base_dt: 이 날짜(YYYYMMDD)부터 과거로 받는다. 기본은 오늘. 이미 받은 구간 앞을 이어 붙일 때
             (2006~2016 확장: ``--base-dt 20160908``). ``update`` 와 같이 쓰지 않는다.
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        stocks: 수집 대상 종목 dict 목록(``code``·``name``).
+        progress_every: 진행 줄을 찍을 종목 간격.
+
+    Returns:
+        ``done``·``skipped``·``failed``·``rows``·``events`` 카운터. 종목별 예외
+        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다.
+
+    Raises:
+        ValueError: ``base_dt`` 와 ``update`` 를 같이 줬을 때.
     """
     table = "daily_bars_raw" if raw else "daily_bars"
     upd = "0" if raw else "1"
@@ -288,6 +361,15 @@ def collect(
 
 
 def main() -> int:
+    """``kq-collect-daily`` CLI 진입점 — 전종목(또는 ``--codes``) 일봉 스윕.
+
+    Returns:
+        :func:`.kiwoom_cli.sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+
+    Raises:
+        RuntimeError: ``--codes`` 없이 대상 종목이 0건일 때(:func:`.kiwoom_cli.build_universe`).
+        ValueError: ``--base-dt`` 와 ``--update`` 를 같이 줬을 때(:func:`collect`).
+    """
     parser = add_common_args(
         argparse.ArgumentParser(description="키움 전종목 일봉 SQLite 수집기"))
     parser.add_argument(

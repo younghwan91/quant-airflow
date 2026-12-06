@@ -36,6 +36,8 @@ import unicodedata
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Callable
+from typing import Any
 
 from pathlib import Path
 
@@ -108,7 +110,15 @@ class CorruptDownload(Exception):
 
 
 def file_sha256(path: Path, *, chunk: int = 1 << 22) -> str:
-    """파일 해시. 4.6GB 전량이라도 10초 안쪽이라 매 실행 계산해도 된다."""
+    """파일 해시. 4.6GB 전량이라도 10초 안쪽이라 매 실행 계산해도 된다.
+
+    Args:
+        path: 해시할 파일.
+        chunk: 한 번에 읽을 바이트 수.
+
+    Returns:
+        SHA-256 16진 문자열.
+    """
     digest = hashlib.sha256()
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(chunk), b""):
@@ -121,6 +131,12 @@ def verify_zip(path: Path) -> None:
 
     `testzip()` 은 전량 압축 해제라 953MB 에 쓸 수 없다. 중앙 디렉터리는
     zip 끝에 있으므로, 읽히면 전송이 끝까지 온 것이다.
+
+    Args:
+        path: 검사할 zip 파일.
+
+    Raises:
+        CorruptDownload: zip 이 아니거나 비었을 때.
     """
     try:
         with zipfile.ZipFile(path) as zf:
@@ -131,10 +147,27 @@ def verify_zip(path: Path) -> None:
 
 
 def stale_threshold(table: str) -> int:
+    """이 테이블을 '정체'로 표시할 연속 무변경 횟수.
+
+    Args:
+        table: 벌크 테이블 이름.
+
+    Returns:
+        ``STALE_AFTER`` 값, 없으면 ``DEFAULT_STALE_AFTER``.
+    """
     return STALE_AFTER.get(table, DEFAULT_STALE_AFTER)
 
 
 def is_stale(table: str, entry: dict) -> bool:
+    """매니페스트 항목의 ``unchanged_streak`` 가 정체 기준 이상인가.
+
+    Args:
+        table: 벌크 테이블 이름.
+        entry: 그 테이블의 매니페스트 항목.
+
+    Returns:
+        정체로 볼지 여부(표시용 — 빌드를 막지 않는다).
+    """
     return int(entry.get("unchanged_streak", 0)) >= stale_threshold(table)
 
 
@@ -144,6 +177,14 @@ def record_check(entry: dict | None, vendor_modified: str, *, now: str) -> dict:
     `modified`/`size`/`sha256` 은 **로컬 파일**의 정보라 여기서 건드리지 않는다.
     그것들은 실제로 받았을 때만 바뀐다. 목록에서 본 값은 `vendor_modified` 다
     — 둘을 섞으면 파일을 안 받고도 최신으로 착각해 영원히 스킵한다.
+
+    Args:
+        entry: 기존 매니페스트 항목(없으면 ``None``).
+        vendor_modified: 이번 벤더 목록의 ``modified``.
+        now: 확인 시각 문자열.
+
+    Returns:
+        ``vendor_modified``·``unchanged_streak``·``checked_at`` 을 갱신한 새 dict.
     """
     updated = dict(entry or {})
     if updated.get("vendor_modified") == vendor_modified:
@@ -160,6 +201,13 @@ def bulk_url(table: str, *, api_key: str) -> str:
 
     `bulk=true` 가 빠지면 벤더는 조용히 `limit` 기본값(10,000행)짜리 JSON 을
     돌려준다 — 실패가 아니라 **절단**이라 알아채기 어렵다.
+
+    Args:
+        table: 벌크 테이블 이름.
+        api_key: Sharadar API 키.
+
+    Returns:
+        키가 쿼리에 들어간 URL(로그에 찍지 않는다).
     """
     query = urllib.parse.urlencode(
         {"api_key": api_key, "format": "csv", "bulk": "true"}
@@ -167,8 +215,17 @@ def bulk_url(table: str, *, api_key: str) -> str:
     return f"{_API_ROOT}/data/{table}?{query}"
 
 
-def fetch_listing(*, api_key: str, opener=urllib.request.urlopen) -> dict[str, str]:
-    """`{테이블: modified}` — 전체 이력 파일만. 5Y/10Y 변형은 안 쓴다."""
+def fetch_listing(*, api_key: str,
+                  opener: Callable[..., Any] = urllib.request.urlopen) -> dict[str, str]:
+    """`{테이블: modified}` — 전체 이력 파일만. 5Y/10Y 변형은 안 쓴다.
+
+    Args:
+        api_key: Sharadar API 키.
+        opener: ``urlopen`` 호환 함수(테스트 주입용).
+
+    Returns:
+        테이블 → 벤더 ``modified`` 타임스탬프.
+    """
     url = f"{_API_ROOT}/bulk?{urllib.parse.urlencode({'api_key': api_key})}"
     with opener(url, timeout=60) as resp:
         payload = json.load(resp)
@@ -185,6 +242,12 @@ def plan_sync(listing: dict[str, str]) -> tuple[dict[str, str], tuple[str, ...]]
     누락을 **반환값으로** 드러낸다. 예전에는 `if table in listing` 로 조용히
     걸러서, stocks 하나가 목록에서 빠져도 로그 어디에도 안 남았다 — 그리고
     다음 빌드는 어제 zip 으로 정상 완주했다.
+
+    Args:
+        listing: ``fetch_listing`` 결과.
+
+    Returns:
+        (구독 중이고 목록에 있는 테이블 → modified, 구독했는데 목록에 없는 테이블들).
     """
     plan = {table: listing[table] for table in SUBSCRIBED_TABLES if table in listing}
     missing = tuple(table for table in SUBSCRIBED_TABLES if table not in listing)
@@ -195,7 +258,14 @@ def plan_sync(listing: dict[str, str]) -> tuple[dict[str, str], tuple[str, ...]]
 
 
 def read_manifest(raw_dir: Path) -> dict[str, dict]:
-    """직전 다운로드 기록. 없거나 깨졌으면 빈 dict — 다시 받으면 그만이다."""
+    """직전 다운로드 기록. 없거나 깨졌으면 빈 dict — 다시 받으면 그만이다.
+
+    Args:
+        raw_dir: raw 아카이브 디렉터리.
+
+    Returns:
+        파일명 → 매니페스트 항목.
+    """
     path = Path(raw_dir) / MANIFEST_NAME
     try:
         with open(path, encoding="utf-8") as fh:
@@ -206,7 +276,12 @@ def read_manifest(raw_dir: Path) -> dict[str, dict]:
 
 
 def write_manifest(raw_dir: Path, entries: dict[str, dict]) -> None:
-    """원자적으로 쓴다 — 빌드 중 죽어도 반쪽 매니페스트가 남으면 안 된다."""
+    """원자적으로 쓴다 — 빌드 중 죽어도 반쪽 매니페스트가 남으면 안 된다.
+
+    Args:
+        raw_dir: raw 아카이브 디렉터리(없으면 만든다).
+        entries: 파일명 → 매니페스트 항목.
+    """
     raw_dir = Path(raw_dir)
     raw_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=raw_dir, prefix=".manifest-", suffix=".tmp")
@@ -227,6 +302,14 @@ def needs_download(path: Path, vendor_modified: str, *, manifest: dict[str, dict
     네 가지를 모두 본다. 매니페스트만 믿으면 파일이 지워진 걸 모르고 영원히
     스킵하고, 파일 존재만 믿으면 중단된 반쪽 zip 을 '최신'으로 오인한다.
     크기가 같아도 내용이 상할 수 있어 체크섬까지 본다.
+
+    Args:
+        path: 로컬 zip 경로.
+        vendor_modified: 벤더 목록의 ``modified``.
+        manifest: 파일명 → 매니페스트 항목.
+
+    Returns:
+        받아야 하면 ``True``.
     """
     path = Path(path)
     if not path.exists():
@@ -255,6 +338,13 @@ def sweep_orphan_parts(raw_dir: Path, *, max_age: int = ORPHAN_PART_MAX_AGE) -> 
     **나이 조건이 안전장치의 전부다** — 지금 도는 런의 `.part` 를 지우면 그
     다운로드가 통째로 날아간다. 가장 큰 테이블도 10분 안에 끝나므로 6시간이면
     "이건 확실히 죽은 런의 것" 이다.
+
+    Args:
+        raw_dir: raw 아카이브 디렉터리.
+        max_age: 이보다 오래된(초) ``.part`` 만 지운다.
+
+    Returns:
+        지운 파일 이름들.
     """
     raw_dir = Path(raw_dir)
     if not raw_dir.is_dir():
@@ -277,13 +367,27 @@ def sweep_orphan_parts(raw_dir: Path, *, max_age: int = ORPHAN_PART_MAX_AGE) -> 
 
 
 def download(
-    table: str, dest: Path, *, api_key: str, opener=urllib.request.urlopen
+    table: str, dest: Path, *, api_key: str,
+    opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> tuple[int, str]:
     """벌크 zip 을 받아 원자적으로 배치한다. 반환값은 `(바이트수, sha256)`.
 
     임시 파일에 받고, **온전한 zip 인지 확인한 뒤에만** `os.replace` 한다 —
     반쪽 zip 이 목적지에 남으면 다음 실행이 그걸 정상으로 보고 그 테이블만
     영구히 낡은 채로 남는다.
+
+    Args:
+        table: 벌크 테이블 이름.
+        dest: 최종 zip 경로.
+        api_key: Sharadar API 키.
+        opener: ``urlopen`` 호환 함수(테스트 주입용).
+
+    Returns:
+        (받은 바이트 수, SHA-256 16진 문자열).
+
+    Raises:
+        OSError: ``Content-Length`` 와 받은 바이트 수가 다를 때(절단).
+        CorruptDownload: 받은 파일이 온전한 zip 이 아닐 때.
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -328,12 +432,28 @@ def download(
 
 
 def _display_width(text: str) -> int:
-    """터미널에서 차지하는 칸 수. 한글·전각 문장부호는 2칸이다."""
+    """터미널에서 차지하는 칸 수. 한글·전각 문장부호는 2칸이다.
+
+    Args:
+        text: 잴 문자열.
+
+    Returns:
+        표시 폭(칸 수).
+    """
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
 def _pad(text: str, width: int, *, right: bool = False) -> str:
-    """표 정렬용 패딩. `f"{s:<20}"` 은 **문자 수**로 세어 한글 열이 어긋난다."""
+    """표 정렬용 패딩. `f"{s:<20}"` 은 **문자 수**로 세어 한글 열이 어긋난다.
+
+    Args:
+        text: 채울 문자열.
+        width: 목표 표시 폭.
+        right: ``True`` 면 오른쪽 정렬.
+
+    Returns:
+        공백으로 채운 문자열.
+    """
     fill = " " * max(0, width - _display_width(text))
     return fill + text if right else text + fill
 
@@ -351,6 +471,16 @@ def render_report(
     요구사항은 "매일 최신인지 **확인**되어야 한다" 이고, 확인의 산출물이
     이 표다. 줄이 빠지면 그게 곧 안 보이는 구멍이므로 구독 목록 전체를
     무조건 훑는다 — 매니페스트에 있는 것만 찍지 않는다.
+
+    Args:
+        manifest: 파일명 → 매니페스트 항목.
+        missing: 벤더 목록에 없던 테이블들.
+        fetched: 이번에 새로 받은 테이블들.
+        now: 표 제목에 찍을 시각.
+        failed: 테이블 → 실패 메시지.
+
+    Returns:
+        여러 줄 상태 표 문자열.
     """
     lines = [
         f"=== Sharadar 동기화 상태 ({now}) ===",
@@ -403,13 +533,25 @@ def sync(
     *,
     api_key: str,
     now: str | None = None,
-    opener=urllib.request.urlopen,
+    opener: Callable[..., Any] = urllib.request.urlopen,
 ) -> dict[str, dict]:
     """구독 14개를 벤더 최신본과 맞춘다. 반환값은 갱신된 매니페스트.
 
     **전송이 없는 테이블도 반드시 `record_check` 를 거친다** — 안 그러면
     "오늘 확인했다" 가 안 남아, 확인한 것인지 확인 자체를 안 한 것인지
     구별할 수 없다. 요구사항의 절반이 여기 걸려 있다.
+
+    Args:
+        raw_dir: raw 아카이브 디렉터리.
+        api_key: Sharadar API 키.
+        now: 확인 시각 문자열. ``None`` 이면 현재 시각.
+        opener: ``urlopen`` 호환 함수(테스트 주입용).
+
+    Returns:
+        파일명 → 매니페스트 항목(디스크에도 기록됨).
+
+    Raises:
+        RuntimeError: 한 테이블이라도 동기화에 실패했을 때(상태 표를 찍은 뒤).
     """
     raw_dir = Path(raw_dir)
     now = now or time.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -474,6 +616,14 @@ def sync(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 진입점 — ``SHARADAR_API_KEY`` 로 구독 테이블을 동기화한다.
+
+    Args:
+        argv: 인자 목록. ``None`` 이면 ``sys.argv``.
+
+    Returns:
+        프로세스 종료 코드(성공 0, 키 없음 2).
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--raw-dir",

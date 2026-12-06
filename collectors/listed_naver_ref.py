@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .naver_delisted_bars import fetch_sise, parse_sise
@@ -28,14 +29,44 @@ TABLE = "daily_bars_listed_naver"
 
 
 def to_records(body: str, code: str) -> list[tuple]:
+    """siseJson 본문을 ``daily_bars_listed_naver`` 적재 행으로 바꾼다.
+
+    Args:
+        body: 네이버 siseJson 응답 원문.
+        code: 6자리 종목코드.
+
+    Returns:
+        ``DAILY_BAR_COLUMNS`` 순서 값 뒤에 ``source="naver_adj"`` 를 붙인 행 리스트.
+    """
     return [(*r[:-1], "naver_adj") for r in parse_sise(body, code)]
 
 
 def target_codes(con: Any) -> list[str]:
+    """``daily_bars_raw`` 에 2016-09-05 이전 행이 있는 코드를 고른다.
+
+    Args:
+        con: ``storage.connect()`` 연결(sqlite 또는 Postgres).
+
+    Returns:
+        정렬된 종목코드 리스트.
+    """
     return [r[0] for r in fetchall(con, "SELECT DISTINCT code FROM daily_bars_raw WHERE date < '2016-09-05' ORDER BY 1")]
 
 
-def collect(con: Any, codes: list[str], *, fetch=fetch_sise, sleep: float = 0.15) -> dict[str, int]:
+def collect(con: Any, codes: list[str], *, fetch: Callable[..., str] = fetch_sise, sleep: float = 0.15) -> dict[str, int]:
+    """종목마다 네이버 수정주가를 받아 적재하고 받은 코드를 ``backfill_markers`` 에 남긴다.
+
+    빈 응답(네트워크 실패)은 표시하지 않아 다음 실행에 다시 받는다. 200종목마다 진행 줄을 찍는다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        codes: 받을 종목코드 리스트.
+        fetch: ``fetch_sise(code, start=..., end=...)`` 형태의 원문 조회 함수(테스트 주입용).
+        sleep: 요청 사이 대기(초).
+
+    Returns:
+        ``codes``·``with_data``·``empty``·``failed``·``rows`` 건수 dict.
+    """
     stats = {"codes": len(codes), "with_data": 0, "empty": 0, "failed": 0, "rows": 0}
     done: list[str] = []
     today = time.strftime("%Y-%m-%d")
@@ -58,6 +89,14 @@ def collect(con: Any, codes: list[str], *, fetch=fetch_sise, sleep: float = 0.15
 
 
 def main() -> int:
+    """CLI 진입점 — 대상 코드를 골라 ``collect`` 를 돌린다.
+
+    Returns:
+        종료 코드 0.
+
+    Raises:
+        SystemExit: 대상이 있는데 0행·자료 0종목일 때(빈 응답을 성공으로 넘기지 않는다).
+    """
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--db", default=None)
     ap.add_argument("--codes", default="")

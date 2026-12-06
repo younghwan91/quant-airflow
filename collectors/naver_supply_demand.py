@@ -31,6 +31,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 from .storage import (
     CHECKED_NAVER_FLOW,
@@ -59,6 +60,14 @@ SD_NAVER_COLS = ["code", "date", "close", "acc_trde_qty",
 
 
 def _to_int(s: str) -> int | None:
+    """``"+1,234"`` 같은 셀 문자열을 정수로. 숫자가 아니면 ``None``(0 으로 채우지 않는다).
+
+    Args:
+        s: 숫자 셀 텍스트.
+
+    Returns:
+        정수 값 또는 ``None``.
+    """
     txt = s.replace(",", "").replace("+", "").strip()
     try:
         return int(txt)
@@ -71,6 +80,15 @@ def parse_flow(html: str, code: str, *, since: str = HISTORY_START) -> list[tupl
 
     ``since`` 이전 날짜는 버린다. 숫자 셀이 6개 미만인 행(헤더·광고 등)도 버린다 —
     위치로 읽으므로 개수가 안 맞으면 값이 밀린다.
+
+    Args:
+        html: frgn.naver 페이지 HTML.
+        code: 종목코드.
+        since: ``YYYY-MM-DD`` — 이 날짜 이전 행은 버린다.
+
+    Returns:
+        ``(code, date, close, acc_trde_qty, institution, foreign_, "naver")`` 튜플 목록.
+        종가가 없거나 0 이하인 행은 뺀다.
     """
     out: list[tuple] = []
     for y, m, d, body in _ROW_RE.findall(html):
@@ -94,6 +112,16 @@ def fetch_page(code: str, page: int, *, retries: int = 3, timeout: int = 30) -> 
 
     예전엔 실패도 빈 문자열이라 호출부가 "자료 없음" 과 구분하지 못했고, 일시 장애가
     ``backfill_markers`` 의 영구 "없음" 표시로 굳었다(감사 H-04). 빈 본문(200)은 ``""`` 그대로다.
+
+    Args:
+        code: 종목코드.
+        page: 1부터 세는 페이지 번호.
+        retries: 통신 시도 횟수.
+        timeout: 요청 하나의 제한 시간(초).
+
+    Returns:
+        EUC-KR 로 디코드한 HTML, 재시도 끝에도 통신 실패면 ``None``. 통신 예외
+        (``URLError``·``TimeoutError``·``OSError``)는 삼킨다.
     """
     req = urllib.request.Request(f"{URL}?code={code}&page={page}",
                                  headers={"User-Agent": UA})
@@ -118,6 +146,16 @@ def fetch_flow(code: str, *, since: str = HISTORY_START, max_pages: int = 120,
     멈추는 조건 두 가지: 페이지가 비었거나(더 과거 데이터 없음), 그 페이지의 가장
     오래된 날짜가 ``since`` 보다 이르다(구간 끝). ``max_pages`` 는 안전장치다 —
     120페이지 ≈ 2,400 거래일 ≈ 10년으로 우리 구간을 덮는다.
+
+    Args:
+        code: 종목코드.
+        since: ``YYYY-MM-DD`` 수집 구간 시작.
+        max_pages: 넘길 페이지 상한.
+        sleep: 페이지 사이 대기(초).
+
+    Returns:
+        날짜 중복을 뺀 :func:`parse_flow` 행 목록, 자료가 없으면 ``[]``, 어느 페이지든
+        통신 실패면 ``None``.
     """
     rows: list[tuple] = []
     for page in range(1, max_pages + 1):
@@ -144,11 +182,19 @@ def fetch_flow(code: str, *, since: str = HISTORY_START, max_pages: int = 120,
 
 
 def _oldest_date(html: str) -> str:
+    """페이지에 있는 데이터 행 중 가장 오래된 날짜(``since`` 필터 전).
+
+    Args:
+        html: frgn.naver 페이지 HTML.
+
+    Returns:
+        ``YYYY-MM-DD``, 데이터 행이 없으면 ``""``.
+    """
     dates = [f"{y}-{m}-{d}" for y, m, d, _ in _ROW_RE.findall(html)]
     return min(dates) if dates else ""
 
 
-def _mark_checked(con, codes: list[str], today: str) -> None:
+def _mark_checked(con: Any, codes: list[str], today: str) -> None:
     """네이버가 빈 응답을 준 코드를 기록해 다음 회차부터 건너뛴다.
 
     `naver_delisted_bars._mark_checked` / `dart_shares._mark_checked` 와 같은
@@ -156,15 +202,27 @@ def _mark_checked(con, codes: list[str], today: str) -> None:
     안 걸리고 **영원히 재조회된다** — `fetch_flow` 가 종목당 최대 120페이지를
     넘기므로(max_pages) 그런 코드 하나가 매주 수십~120요청을 태운다. 2026-08-15
     첫 실행이 175.3분 걸린 게 그 페이지 비용의 크기다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        codes: 자료 없음으로 판명된 종목코드.
+        today: ``checked_date`` 로 쓸 ``YYYY-MM-DD``.
     """
     mark_checked(con, CHECKED_NAVER_FLOW, codes, today)
 
 
-def _targets(con, *, refetch: bool = False) -> list[str]:
+def _targets(con: Any, *, refetch: bool = False) -> list[str]:
     """폐지 시세는 있는데 수급이 없는 종목. 이미 있는 코드는 건너뛴다(재실행 안전).
 
     빈 응답으로 판명돼 ``naver_sd_checked`` 가 찍힌 코드도 제외한다 —
     :func:`_mark_checked` 주석 참고. ``refetch=True`` 면 그 마커를 무시한다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        refetch: ``True`` 면 없음 마커가 찍힌 코드도 다시 넣는다.
+
+    Returns:
+        코드 순으로 정렬한 대상 종목코드 목록.
     """
     checked_filter = "" if refetch else (
         "  AND NOT EXISTS (SELECT 1 FROM backfill_markers m "
@@ -180,14 +238,27 @@ def _targets(con, *, refetch: bool = False) -> list[str]:
     return [r[0] for r in fetchall(con, sql)]
 
 
-def _write(con, records: list[tuple]) -> int:
-    """부분 행 삽입. 기존 키움 행은 절대 덮지 않는다(정의가 다른 값이라 섞이면 안 된다)."""
+def _write(con: Any, records: list[tuple]) -> int:
+    """부분 행 삽입. 기존 키움 행은 절대 덮지 않는다(정의가 다른 값이라 섞이면 안 된다).
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        records: ``SD_NAVER_COLS`` 순서의 행들.
+
+    Returns:
+        ``_upsert`` 가 돌려준 행 수(빈 입력이면 0).
+    """
     if not records:
         return 0
     return _upsert(con, "supply_demand", SD_NAVER_COLS, records, on_conflict="nothing")
 
 
 def main() -> int:
+    """폐지 종목 수급 네이버 부분 백필 CLI 진입점.
+
+    Returns:
+        대상이 있었는데 하나도 확보하지 못했고 ``--accept-empty`` 가 아니면 1, 아니면 0.
+    """
     ap = argparse.ArgumentParser(description="폐지 종목 수급 부분 백필 (네이버)")
     ap.add_argument("--db", default=None)
     ap.add_argument("--limit", type=int, default=0, help="상위 N종목만 (0=전체)")

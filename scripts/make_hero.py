@@ -16,6 +16,8 @@ import csv
 import os
 import pathlib
 import sys
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
@@ -54,7 +56,15 @@ SELECT * FROM yearly UNION ALL SELECT * FROM total ORDER BY year
 """
 
 
-def _connect(dsn: str):
+def _connect(dsn: str) -> Any:
+    """읽기 전용 Postgres 연결 — psycopg(3) 가 있으면 그것, 없으면 psycopg2.
+
+    Args:
+        dsn: kr_quant DSN.
+
+    Returns:
+        읽기 전용으로 설정된 DB 연결.
+    """
     try:
         import psycopg  # type: ignore
 
@@ -70,6 +80,14 @@ def _connect(dsn: str):
 
 
 def load_from_db() -> list[dict]:
+    """``KR_QUANT_DB`` 에서 연도별 상장/폐지 종목 수를 읽어 CSV 로도 남긴다.
+
+    Returns:
+        ``year``·``listed``·``delisted`` dict 리스트(``year == "all"`` 합계 행 포함).
+
+    Raises:
+        SystemExit: ``KR_QUANT_DB`` 가 없을 때.
+    """
     dsn = os.environ.get("KR_QUANT_DB")
     if not dsn:
         sys.exit("KR_QUANT_DB 가 없다 — `set -a; . ./.env; set +a` 뒤에 실행")
@@ -89,11 +107,24 @@ def load_from_db() -> list[dict]:
 
 
 def load_from_csv() -> list[dict]:
+    """``CSV_PATH`` 에 저장된 연도별 종목 수를 읽는다(DB 없이 재생성용).
+
+    Returns:
+        ``year``·``listed``·``delisted`` dict 리스트.
+    """
     with CSV_PATH.open() as f:
         return [{"year": r["year"], "listed": int(r["listed"]), "delisted": int(r["delisted"])} for r in csv.DictReader(f)]
 
 
-def draw_factory(rows: list[dict]):
+def draw_factory(rows: list[dict]) -> Callable[[Any, Any, dict], None]:
+    """연도별 행으로 ``render_both`` 에 넘길 그리기 함수를 만든다.
+
+    Args:
+        rows: ``load_from_db``/``load_from_csv`` 결과(``"all"`` 합계 행 필수).
+
+    Returns:
+        ``(fig, ax, palette)`` 를 받아 누적막대를 그리는 함수.
+    """
     total = next(r for r in rows if r["year"] == "all")
     years = [r for r in rows if r["year"] != "all" and int(r["year"]) >= FIRST_FULL_YEAR]
     x = np.array([int(r["year"]) for r in years])
@@ -104,7 +135,8 @@ def draw_factory(rows: list[dict]):
     share = delisted / (listed + delisted)
     i_peak = int(share.argmax())
 
-    def draw(fig, ax, p):
+    def draw(fig: Any, ax: Any, p: dict) -> None:
+        """한 모드(light/dark)의 누적막대·주석·캡션을 그린다."""
         w = 0.72
         edge = dict(edgecolor=p["surface"], linewidth=1.0)
         ax.bar(x, listed, width=w, color=p["blue"], label="Still listed today", **edge)
@@ -150,6 +182,7 @@ def draw_factory(rows: list[dict]):
 
 
 def main() -> None:
+    """CLI 진입점 — 데이터를 읽어 히어로 PNG 두 장을 만들고 경로를 출력한다."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--from-csv", action="store_true", help=f"DB 대신 {CSV_PATH.relative_to(ROOT)} 에서 읽는다")
     args = ap.parse_args()

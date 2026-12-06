@@ -42,6 +42,10 @@ def stream_subprocess(
     실패한 URL 을 통째로 메시지에 담는다).
 
     Args:
+        cmd: 실행할 명령과 인자 목록.
+        env: 자식 환경변수. ``None`` 이면 ``os.environ`` 을 물려준다
+            (어느 쪽이든 ``PYTHONUNBUFFERED=1`` 이 덧붙는다).
+        cwd: 자식의 작업 디렉터리. ``None`` 이면 현재 디렉터리.
         prefix: 되찍는 줄 앞에 붙일 들여쓰기/표식.
 
     Returns:

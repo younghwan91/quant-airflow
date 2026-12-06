@@ -57,12 +57,30 @@ def is_common_stock(row: dict) -> bool:
 
     Excludes ETF/ETN/REITs (``market`` is not 거래소/코스닥) and preferred
     shares (KRX common-stock codes end in ``0``; preferred end in 5/7/K/...).
+
+    Args:
+        row: :func:`fetch_stock_list` 가 돌려준 종목 dict(``market``·``code``).
+
+    Returns:
+        보통주면 ``True``.
     """
     return row["market"] in ("거래소", "코스닥") and row["code"].endswith("0")
 
 
 def fetch_stock_list(api: KiwoomAPI, markets: list[str]) -> list[dict]:
-    """Fetch and normalize the stock master for the given markets."""
+    """Fetch and normalize the stock master for the given markets.
+
+    Args:
+        api: 키움 API 클라이언트.
+        markets: ``MARKETS`` 의 키(``kospi``·``kosdaq``) 목록.
+
+    Returns:
+        ``code``·``name``·``market``·``sector``·``kind`` 를 가진 종목 dict 목록(필터 전).
+
+    Raises:
+        RuntimeError: 어느 한 시장이라도 ka10099 종목 목록이 비었을 때.
+        KeyError: ``markets`` 에 ``MARKETS`` 에 없는 이름이 있을 때.
+    """
     out: list[dict] = []
     for market in markets:
         resp = api.stock_info.stock_info_list(mrkt_tp=MARKETS[market])
@@ -86,13 +104,32 @@ def fetch_stock_list(api: KiwoomAPI, markets: list[str]) -> list[dict]:
 
 
 def _has_recent_rows(con: Any, code: str, cutoff: str) -> bool:
+    """``cutoff`` 이후 ``supply_demand`` 행이 있는가 — 단일 페이지 ``--resume`` 판정.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        code: 종목코드.
+        cutoff: 기준일(포함).
+
+    Returns:
+        행이 있으면 ``True``.
+    """
     return fetchone(
         con, "SELECT 1 FROM supply_demand WHERE code=? AND date>=? LIMIT 1", (code, cutoff)
     ) is not None
 
 
 def build_sd_records(code: str, resp: dict, cutoff: str) -> list[tuple]:
-    """Map a ka10059 response into supply_demand rows newer than ``cutoff``."""
+    """Map a ka10059 response into supply_demand rows newer than ``cutoff``.
+
+    Args:
+        code: 종목코드.
+        resp: ka10059 응답(또는 ``{"stk_invsr_orgn": rows}`` 로 감싼 페이지 합본).
+        cutoff: ``YYYYMMDD`` 창 시작일(포함). 빈 문자열이면 자르지 않는다.
+
+    Returns:
+        ``(code, date, close, flu_rt, acc_trde_qty, *INVESTOR_COLUMNS)`` 튜플 목록.
+    """
     records: list[tuple] = []
     for row in resp.get("stk_invsr_orgn", []) or []:
         date = row.get("dt", "")
@@ -150,6 +187,10 @@ def _fetch_investor_flow_pages(
         (newest first, per Kiwoom's own ordering — duplicates across page
         boundaries are not expected but harmless since storage upserts on
         the natural key).
+
+    Raises:
+        KiwoomAPIError: 재시도로 풀리지 않는 ``return_code`` 가 0 이 아닐 때.
+        httpx.HTTPStatusError: 429 재시도를 다 쓴 뒤나 다른 HTTP 오류(``raise_for_status``).
     """
     base = api.stock_info._client
     resource_url = api.stock_info.RESOURCE_URL
@@ -239,6 +280,13 @@ def _latest_sd_date(con: Any, code: str) -> str | None:
     Postgres 는 DATE 컬럼을 ``datetime.date`` 로 돌려주는데 호출부는 응답의
     ``dt``(``YYYYMMDD`` 문자열)와 부등호로 비교한다 — 문자열로 맞춰야 date vs str
     TypeError 가 안 난다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        code: 종목코드.
+
+    Returns:
+        ``YYYYMMDD`` 문자열, 행이 없으면 ``None``.
     """
     row = fetchone(con, "SELECT MAX(date) FROM supply_demand WHERE code=?", (code,))
     v = row[0] if row else None
@@ -269,6 +317,16 @@ def collect(
             ``resume`` is also set, pagination stops early once it reaches a
             stock's already-stored latest date, instead of always walking
             all ``max_pages``.
+        api: 키움 API 클라이언트.
+        con: sqlite3 또는 psycopg2 연결.
+        stocks: 수집 대상 종목 dict 목록(``code``·``name``).
+        resume: ``max_pages<=1`` 이면 ``cutoff`` 이후 행이 있는 종목을 건너뛰고,
+            ``max_pages>1`` 이면 저장된 최신일에서 페이지네이션을 멈춘다.
+        progress_every: 진행 줄을 찍을 종목 간격.
+
+    Returns:
+        ``done``·``skipped``·``failed``·``rows`` 카운터. 종목별 예외
+        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다.
     """
     cutoff = days_ago(days)
     today = time.strftime("%Y%m%d")
@@ -302,6 +360,14 @@ def collect(
 
 
 def main() -> int:
+    """``kq-collect`` CLI 진입점 — 키움 수급(ka10059) 전종목 스윕.
+
+    Returns:
+        :func:`.kiwoom_cli.sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+
+    Raises:
+        RuntimeError: 대상 종목이 0건일 때(:func:`.kiwoom_cli.build_universe`).
+    """
     parser = add_common_args(
         argparse.ArgumentParser(description="키움 수급 데이터 SQLite 수집기"))
     parser.add_argument("--days", type=int, default=30, help="최근 N일 (0=페이지가 주는 전체, cutoff 없음)")

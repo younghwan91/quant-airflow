@@ -30,10 +30,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["kr-quant", "collection", "wics"],
 )
-def weekly_wics():
+def weekly_wics() -> None:
+    """WICS 섹터·산업군 주간 스냅샷 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_wics() -> None:
+        """2026-10-01 이후 빠진 주의 WICS 스냅샷을 ``wics_membership`` 에 받는다."""
         run_collector([
             sys.executable, "-m", "collectors.wics",
             "--db", timescale_dsn(),

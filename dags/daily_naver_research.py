@@ -28,10 +28,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["kr-quant", "collection", "naver"],
 )
-def daily_naver_research():
+def daily_naver_research() -> None:
+    """네이버 증권사 리포트 일일 증분 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_research() -> None:
+        """최근 10일 리포트를 ``naver_research_reports`` 에 upsert 한다."""
         run_collector([
             sys.executable, "-m", "collectors.naver_mstock", "research-daily",
             "--days", "10", "--db", timescale_dsn(),

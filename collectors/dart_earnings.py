@@ -11,10 +11,12 @@ comes straight from one call. Each figure is stamped with a lookahead-safe
 downstream use never peeks at a report before it was public.
 
 DART API keys are pooled (see :func:`collect_keys`) and rotated on
-``DartQuotaExceededError`` (status 020, daily quota) — ``dart.py``'s
-``rotate_on_quota*`` helpers are payload/sync-based and don't fit
-``DartScraper``'s async+exception interface, so the rotation is reimplemented
-here (same pattern as ``news_dart.py``'s ``_scrape_with_rotation``).
+``DartQuotaExceededError`` (status 020, daily quota) by this module's own
+async helpers (:func:`_load_corp_map_with_rotation`, :func:`_fetch_with_rotation`,
+:func:`_fetch_multi_with_rotation`, :func:`_corrected_filings`). The old
+payload/sync-based ``collectors/dart.py`` utilities were deleted (c874c52);
+``dart_shares.py``'s ``_fetch_shares_with_rotation`` and ``news_dart.py``'s
+``_scrape_with_rotation`` follow the same pattern.
 
 ``main`` (``kq-collect-earnings``) wires fetching + the liquid universe and
 writes the CSV/DB rows that ``kq-pead`` consumes.
@@ -61,13 +63,29 @@ ANNUAL_LAG_DAYS = 90
 
 
 def _available_date(period_end: pd.Timestamp | str, *, is_annual: bool) -> pd.Timestamp:
-    """period_end + 공시 지연(분기 45일/연간 90일) — lookahead-safe 가용일."""
+    """period_end + 공시 지연(분기 45일/연간 90일) — lookahead-safe 가용일.
+
+    Args:
+        period_end: 분기말(``Timestamp`` 또는 ``"YYYY-MM-DD"``).
+        is_annual: 참이면 연간(4분기) 지연 90일, 아니면 45일.
+
+    Returns:
+        가용일 ``Timestamp``.
+    """
     lag = ANNUAL_LAG_DAYS if is_annual else QUARTER_LAG_DAYS
     return pd.Timestamp(period_end) + pd.Timedelta(days=lag)
 
 
 def yoy_growth(netinc: float | None, prior: float | None) -> float | None:
-    """YoY net-income growth = (curr - prior) / |prior|, or None if not computable."""
+    """YoY net-income growth = (curr - prior) / |prior|, or None if not computable.
+
+    Args:
+        netinc: 당기 순이익.
+        prior: 전년 동기 순이익.
+
+    Returns:
+        증가율, 어느 쪽이 ``None`` 이거나 ``prior`` 가 0 이면 ``None``.
+    """
     if netinc is None or prior in (None, 0):
         return None
     return (netinc - prior) / abs(prior)
@@ -76,7 +94,14 @@ def yoy_growth(netinc: float | None, prior: float | None) -> float | None:
 def _statement_to_tuple(
     stmt: FinancialStatement | None,
 ) -> tuple[float | None, float | None, float | None, float | None, float | None, float | None]:
-    """``FinancialStatement`` → ``(ni, nip, rev, revp, oi, oip)``. ``None`` → all-``None``."""
+    """``FinancialStatement`` → ``(ni, nip, rev, revp, oi, oip)``. ``None`` → all-``None``.
+
+    Args:
+        stmt: 라이브러리가 돌려준 재무제표, 없으면 ``None``.
+
+    Returns:
+        순이익·전년, 매출·전년, 영업이익·전년 6-튜플.
+    """
     if stmt is None:
         return (None, None, None, None, None, None)
     return (
@@ -95,6 +120,12 @@ def _has_figures(values: tuple[float | None, ...]) -> bool:
     뿐). 그 기준으로는 매출·영업이익까지 통째로 버려졌고, done_periods 에도 안
     들어가 매일 다시 묻고 매일 버렸다. 순이익은 NULL(모름)로 남긴다 — 총포괄손익
     등으로 대신 채우지 않는다(정의가 다르다). all-None(013 미제출·실패)은 여전히 버린다.
+
+    Args:
+        values: ``_statement_to_tuple`` 6-튜플.
+
+    Returns:
+        ``None`` 이 아닌 값이 하나라도 있으면 참.
     """
     return any(v is not None for v in values)
 
@@ -104,6 +135,9 @@ def collect_keys() -> list[str]:
 
     Each key has its own 20,000-call/day quota (per-key, not per-IP), so listing
     several lets collection roll over to the next when one hits the daily cap.
+
+    Returns:
+        ``DART_KEY_ENV_VARS`` 순서로 값이 있는 키 리스트(없으면 빈 리스트).
     """
     return [v for v in (os.environ.get(n) for n in DART_KEY_ENV_VARS) if v]
 
@@ -113,7 +147,8 @@ async def _load_corp_map_with_rotation(
 ) -> dict[str, str]:
     """``DartScraper.load_corp_codes()`` with key rotation on daily-limit (020).
 
-    Same rotation contract as ``dart.rotate_on_quota_raising``: try each key in
+    Same rotation contract as ``news_dart._scrape_with_rotation`` (formerly
+    ``rotate_on_quota_raising`` in the deleted ``collectors/dart.py``): try each key in
     order, skip past ``DartQuotaExceededError``, re-raise the last one if every
     key is exhausted. Without this, a single exhausted ``keys[0]`` kills the
     whole run even when ``keys[1..]`` still have quota (real incident: a 14.5h
@@ -125,6 +160,17 @@ async def _load_corp_map_with_rotation(
     (``status=, message=unknown error``)을 주자 라이브러리는 빈 dict 를 돌려줬고, 그대로
     ``corp_map 0`` → ``DONE rows=0`` → exit 0 으로 **성공** 처리됐다(CLAUDE.md §5 의 빈 응답
     =성공 패턴). 다음 키로 넘기고, 전부 비면 예외 — 태스크가 실패해야 retries 가 돈다.
+
+    Args:
+        scrapers: ``{key: DartScraper(key)}``.
+        keys: 시도할 키 순서.
+
+    Returns:
+        ``{stock_code: corp_code}`` (비어 있지 않다).
+
+    Raises:
+        DartQuotaExceededError: 마지막으로 만난 020 — 일한도가 아닌 키는 모두 빈 매핑이었다.
+        RuntimeError: 020 없이 모든 키가 빈 매핑을 줬을 때.
     """
     last: DartQuotaExceededError | None = None
     for key in keys:
@@ -149,7 +195,19 @@ async def _fetch_with_rotation(
 
     ``ki`` is a one-element list holding the current key index, mutated in place
     so the rotation persists across calls (once a key is exhausted it stays
-    skipped) — mirrors ``dart.rotate_on_quota``'s contract.
+    skipped) — the contract the deleted ``collectors/dart.py``'s ``rotate_on_quota``
+    had; :func:`_fetch_multi_with_rotation` and :func:`_corrected_filings` share ``ki`` the same way.
+
+    Args:
+        scrapers: ``{key: DartScraper(key)}``.
+        keys: DART API 키 순서.
+        ki: 현재 키 인덱스를 담은 원소 1개 리스트(제자리 갱신).
+        ticker: 6자리 종목코드.
+        year: 사업연도.
+        quarter: 1~4 분기.
+
+    Returns:
+        ``(ni, nip, rev, revp, oi, oip)``. 모든 키가 020 이면 all-``None``.
     """
     report_type = QUARTER_REPORT_TYPE[quarter]
     while True:
@@ -176,11 +234,23 @@ async def _fetch_multi_with_rotation(
     an indistinguishable all-``None`` result and a real vendor outage would be
     reported as a quiet success (see :func:`collect_all_financials_batched`'s
     docstring for the incident this guards against).
+
+    Args:
+        scrapers: ``{key: DartScraper(key)}``.
+        keys: DART API 키 순서.
+        ki: 현재 키 인덱스를 담은 원소 1개 리스트(제자리 갱신).
+        tickers: 한 배치의 종목코드(최대 ``MULTI_BATCH_SIZE``).
+        year: 사업연도.
+        quarter: 1~4 분기.
+
+    Returns:
+        ``({종목코드: 6-튜플}, 첫 실패 status 또는 None)``. 모든 키가 020 이면 all-``None`` 과 ``"020"``.
     """
     report_type = QUARTER_REPORT_TYPE[quarter]
     statuses: list[str] = []
 
     def on_status(status: str, _context: str) -> None:
+        """013(미제출, 정상)이 아닌 DART status 를 모은다."""
         if status != "013":
             statuses.append(status)
 
@@ -215,7 +285,14 @@ _CORRECTED_REPORT_RE = re.compile(r"^\[[^\]]*정정\]\s*(분기보고서|반기�
 
 
 def _corrected_period(report_nm: str) -> str | None:
-    """``[기재정정]반기보고서 (2026.06)`` → ``"2026Q2"``. 정정 정기보고서가 아니면 ``None``."""
+    """``[기재정정]반기보고서 (2026.06)`` → ``"2026Q2"``. 정정 정기보고서가 아니면 ``None``.
+
+    Args:
+        report_nm: DART ``report_nm``.
+
+    Returns:
+        ``"YYYYQn"``, 정정 정기보고서가 아니거나 비12월 결산 기준월이면 ``None``.
+    """
     m = _CORRECTED_REPORT_RE.match(report_nm.strip())
     if not m:
         return None
@@ -239,6 +316,14 @@ async def _corrected_filings(
 
     창을 넓게(DAG 는 45일) 두는 이유: 하루 실패해도 다음 날 같은 정정이 다시
     잡힌다. 조회 비용은 정기공시만 필터해 성수기에도 ~30페이지(콜)다.
+
+    Args:
+        scrapers: ``{key: DartScraper(key)}``.
+        keys: DART API 키 순서.
+        ki: 현재 키 인덱스를 담은 원소 1개 리스트(020 이면 제자리 갱신).
+        periods: 관심 분기 ``"YYYYQn"`` 집합 — 이 밖의 정정은 버린다.
+        days: 오늘부터 거슬러 볼 접수일 창(일).
+        today: 창 끝 ``"YYYYMMDD"``.
 
     Returns:
         ``(정정 조합, 실패 status 또는 None)``. 013(해당 기간 공시 없음)은 정상.
@@ -310,6 +395,8 @@ async def collect_all_financials_batched(
         refetch: ``{(code, period)}`` to fetch even if in ``done_periods`` — 정정공시분
             (:func:`_corrected_filings`).
         today: ``YYYYMMDD`` for the avail_date look-ahead guard (defaults to now).
+        failures: 배치 실패 ``(period, status)`` 를 덧붙일 리스트(호출부가 넘겨 받아 본다).
+            ``None`` 이면 내부 리스트를 써서 버린다.
         knowledge_date: ``"today"`` (기본) 또는 ``"avail"``.
 
             일간 수집에서는 ``today`` 가 맞다 — 그 값을 실제로 오늘 알게 됐고,
@@ -355,12 +442,26 @@ async def collect_all_financials_batched(
     return rows
 
 
-def _write_row_csv(w: "csv.writer", code: str, period: str, avail: str,
+def _write_row_csv(w: Any, code: str, period: str, avail: str,
                     ni: float | None, nip: float | None, rev: float | None,
                     revp: float | None, oi: float | None, oip: float | None) -> None:
     """첫 6컬럼(code,period,avail,netinc,prior,yoy)은 기존 스키마 불변 —
-    매출·영업이익 4컬럼을 뒤에 append (하위호환: 기존 리더는 앞 6개만 읽음)."""
-    def _c(x):
+    매출·영업이익 4컬럼을 뒤에 append (하위호환: 기존 리더는 앞 6개만 읽음).
+
+    Args:
+        w: ``csv.writer`` 객체.
+        code: 6자리 종목코드.
+        period: ``"YYYYQn"``.
+        avail: 가용일 ``"YYYYMMDD"``.
+        ni: 당기 순이익.
+        nip: 전년 동기 순이익.
+        rev: 매출.
+        revp: 전년 동기 매출.
+        oi: 영업이익.
+        oip: 전년 동기 영업이익.
+    """
+    def _c(x: float | None) -> float | str:
+        """``None`` 을 빈 칸으로."""
         return x if x is not None else ""
     w.writerow([code, period, avail, ni, _c(nip),
                 _c(yoy_growth(ni, nip)), _c(rev), _c(revp), _c(oi), _c(oip)])
@@ -369,6 +470,21 @@ def _write_row_csv(w: "csv.writer", code: str, period: str, avail: str,
 def _write_row_db(con: Any, code: str, period: str, avail: str, known: str,
                    ni: float | None, nip: float | None, rev: float | None,
                    revp: float | None, oi: float | None, oip: float | None) -> None:
+    """한 (code, period) 행을 ``earnings`` 에 upsert 한다(per-company 경로).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        code: 6자리 종목코드.
+        period: ``"YYYYQn"``.
+        avail: 가용일 ``"YYYYMMDD"``.
+        known: ``knowledge_date`` ``"YYYYMMDD"``.
+        ni: 당기 순이익.
+        nip: 전년 동기 순이익.
+        rev: 매출.
+        revp: 전년 동기 매출.
+        oi: 영업이익.
+        oip: 전년 동기 영업이익.
+    """
     from .storage import upsert_earnings
     upsert_earnings(con, [(code, period, avail, known, ni, nip, rev, revp, oi, oip)])
 
@@ -383,6 +499,13 @@ def _known_bad(con: Any, periods: list[tuple[int, int]]) -> set[tuple[str, str]]
 
     지운 행은 ``done_periods`` 에 없으므로 그대로 두면 daily_earnings(최근 분기)·earnings_backfill(과거)
     이 "없는 분기" 로 보고 같은 틀린 값을 다시 넣는다. legacy 테이블은 Postgres 에만 있다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        periods: 이번 실행의 ``(year, quarter)`` 목록 — 이 밖의 행은 무시한다.
+
+    Returns:
+        건너뛸 ``(code, "YYYYQn")`` 집합.
     """
     wanted = {f"{y}Q{q}" for y, q in periods}
     bad = {(c, p) for c, start in SCALE_SHIFT_FROM.items() for p in wanted if p >= start}
@@ -403,6 +526,13 @@ def _recent_quarters(n: int, today: datetime | None = None) -> list[tuple[int, i
     ``--recent-quarters 2`` 는 (2026Q4, 2026Q3) 였고 둘 다 가용일 전이라 건너뛰어 10/1~11/13
     동안 ``DONE rows=0`` 만 찍었다 — 2026Q2 를 늦게 낸 회사(226340, 10/7 반기보고서)는 그 뒤로도
     창 밖이라 영영 안 들어왔다. 7/1~8/13·1/1~3/30 도 같은 구멍이다. 가용일이 지난 분기만 센다.
+
+    Args:
+        n: 셀 분기 수.
+        today: 기준 시각. ``None`` 이면 지금.
+
+    Returns:
+        최근 분기부터 ``(year, quarter)`` N개.
     """
     today = today or datetime.now()
     year, q = today.year, (today.month - 1) // 3 + 1
@@ -418,7 +548,14 @@ def _recent_quarters(n: int, today: datetime | None = None) -> list[tuple[int, i
 
 
 def _universe_query(args: argparse.Namespace) -> tuple[str, dict]:
-    """SQL (+ params) selecting the code universe: all ``daily_bars`` codes or top-N liquid."""
+    """SQL (+ params) selecting the code universe: all ``daily_bars`` codes or top-N liquid.
+
+    Args:
+        args: ``all_codes``·``top_n`` 이 있는 CLI 인자.
+
+    Returns:
+        ``storage.universe_query`` 의 ``(sql, params)``.
+    """
     return universe_query(all_codes=args.all_codes, top_n=args.top_n)
 
 
@@ -440,6 +577,12 @@ def _period_placeholders(periods: list[tuple[int, int]]) -> tuple[str, dict[str,
     코드가 아니라 사본을 시험한 것이다. 이제 그 사본이 존재할 수 없다.
 
     ``%`` 연산자를 아예 안 쓰고 f-string 으로 만든다.
+
+    Args:
+        periods: ``(year, quarter)`` 목록(중복 허용).
+
+    Returns:
+        ``("%(p0)s,%(p1)s,...", {"p0": "YYYYQn", ...})`` — 분기는 정렬·중복 제거된다.
     """
     want = sorted({f"{year}Q{q}" for year, q in periods})
     ph = ",".join(f"%(p{i})s" for i in range(len(want)))
@@ -448,6 +591,23 @@ def _period_placeholders(periods: list[tuple[int, int]]) -> tuple[str, dict[str,
 
 async def _run(args: argparse.Namespace, keys: list[str], con: Any,
                 codes: list[str], periods: list[tuple[int, int]], today: str) -> int:
+    """수집 본체 — 정정공시 재조회 대상을 고르고 multi-batch 또는 종목별 경로로 받아 쓴다.
+
+    Args:
+        args: CLI 인자(``db_table``·``out``·``multi_batch``·``corrections_days``·``sleep``·``knowledge_date``).
+        keys: DART API 키 순서.
+        con: ``storage.connect()`` 연결(이 함수가 닫는다).
+        codes: 대상 종목코드.
+        periods: 받을 ``(year, quarter)`` 목록.
+        today: ``"YYYYMMDD"``.
+
+    Returns:
+        종료 코드 — 0 성공, 1 배치·정정공시 목록 조회 실패가 있었을 때.
+
+    Raises:
+        DartQuotaExceededError: corp_code 매핑에서 모든 키가 일한도일 때.
+        RuntimeError: corp_code 매핑이 모든 키에서 비었을 때.
+    """
     scrapers = {key: DartScraper(api_key=key) for key in keys}
     try:
         # done_periods는 multi-batch/per-company 두 경로가 공유한다 — DISTINCT +
@@ -555,6 +715,14 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
 
 
 def main() -> int:
+    """CLI 진입점 — 인자를 검사하고 유니버스·분기를 정해 ``_run`` 을 돌린다.
+
+    Returns:
+        ``_run`` 의 종료 코드.
+
+    Raises:
+        SystemExit: DART 키가 없거나 인자 조합이 잘못됐을 때(``ap.error``).
+    """
     ap = argparse.ArgumentParser(description="DART 분기 순이익 YoY 수집 (PEAD 입력)")
     ap.add_argument("--out", required=False, default=None, help="출력 CSV 경로")
     ap.add_argument("--top-n", type=int, default=800, help="유동성 상위 N종목")

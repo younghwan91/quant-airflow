@@ -64,11 +64,26 @@ SOURCE_ARCHIVE = "toss_archive_import"
 # --- 순수 함수 ------------------------------------------------------------------
 
 def article_id(news_id: str) -> str:
+    """토스 newsId → ``news_articles.id`` (daily_news 와 같은 규칙).
+
+    Args:
+        news_id: 토스 기사 id.
+
+    Returns:
+        ``make_article_id('toss', build_article_url(news_id))``.
+    """
     return make_article_id("toss", build_article_url(news_id))
 
 
 def parse_created(text: str) -> dt.datetime:
-    """토스 ``createdAt`` 은 오프셋 없는 KST 벽시계다("2026-09-05T18:10:12")."""
+    """토스 ``createdAt`` 은 오프셋 없는 KST 벽시계다("2026-09-05T18:10:12").
+
+    Args:
+        text: ISO 형식 시각 문자열.
+
+    Returns:
+        tz-aware ``datetime`` (오프셋이 없으면 KST).
+    """
     t = dt.datetime.fromisoformat(text)
     return t if t.tzinfo else t.replace(tzinfo=KST)
 
@@ -77,6 +92,13 @@ def select_universe(day_rows: Iterable[tuple[str, float]], size: int = UNIVERSE_
     """거래대금 내림차순, 동률은 코드 오름차순 상위 ``size``, 069500 제외.
 
     daytrade-it ``universe_coverage.select_universe`` + 크론의 ``!= MARKET`` 과 같다.
+
+    Args:
+        day_rows: 그날의 (종목코드, 거래대금) 쌍들.
+        size: 고를 상위 종목 수(069500 제외 전 기준).
+
+    Returns:
+        유니버스 종목코드 리스트.
     """
     ranked = sorted(((c, v) for c, v in day_rows if v and v > 0), key=lambda r: (-r[1], r[0]))
     return [c for c, _ in ranked[:size] if c != MARKET]
@@ -84,7 +106,20 @@ def select_universe(day_rows: Iterable[tuple[str, float]], size: int = UNIVERSE_
 
 def universes(rows: Iterable[tuple[Any, str, float]], since: dt.date, until: dt.date,
               size: int = UNIVERSE_SIZE) -> dict[dt.date, list[str]]:
-    """{평일: 그날 유니버스} — 각 평일의 직전 거래일 거래대금으로 고른다."""
+    """{평일: 그날 유니버스} — 각 평일의 직전 거래일 거래대금으로 고른다.
+
+    Args:
+        rows: (날짜, 종목코드, 거래대금) 행들. 날짜는 ``date`` 또는 문자열.
+        since: 구간 시작일.
+        until: 구간 끝일(포함).
+        size: 하루 유니버스 크기.
+
+    Returns:
+        평일 → 유니버스 종목코드 리스트.
+
+    Raises:
+        RuntimeError: 어느 평일에 직전 거래일 시세가 없을 때.
+    """
     by_day: dict[dt.date, list[tuple[str, float]]] = {}
     for d, code, v in rows:
         d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
@@ -107,6 +142,13 @@ def page_rows(body: list[dict], since_at: dt.datetime) -> tuple[list[dict], bool
 
     토스 목록은 대략 최신순일 뿐이라(daytrade-it d2edb9a) 한 행이라도 since 이후면
     다음 페이지를 본다 — 통째로 오래된 페이지나 빈 페이지에서 멈춘다.
+
+    Args:
+        body: 한 페이지의 원본 행들.
+        since_at: 이 시각 이후 기사만 남긴다.
+
+    Returns:
+        (남길 행들, 다음 페이지가 필요한지).
     """
     keep, any_new = [], False
     for item in body:
@@ -125,6 +167,14 @@ def first_seen_for(created: dt.datetime, done_at: dt.datetime,
 
     ``runs`` 는 성공한 증분 런의 (시작, 끝) 시작순. 어느 런에도 안 걸리면(이론상
     없음) 기사 시각을 그대로 쓴다 — 받기 전일 수는 없으니 하한으로는 맞다.
+
+    Args:
+        created: 기사 작성 시각.
+        done_at: 그 종목 백필이 끝난 시각.
+        runs: 성공한 증분 런의 (시작, 끝) 시각들.
+
+    Returns:
+        처음 받은 시각의 근사값.
     """
     if created <= done_at:
         return done_at
@@ -137,6 +187,16 @@ def first_seen_for(created: dt.datetime, done_at: dt.datetime,
 # --- DB ------------------------------------------------------------------------
 
 def existing_ids(con: Any, ids: list[str], chunk: int = 1000) -> set[str]:
+    """``news_articles`` 에 이미 있는 기사 id.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        ids: 확인할 기사 id 들.
+        chunk: ``IN (...)`` 한 번에 넣을 id 수.
+
+    Returns:
+        이미 저장된 id 집합.
+    """
     found: set[str] = set()
     for i in range(0, len(ids), chunk):
         part = ids[i:i + chunk]
@@ -146,6 +206,16 @@ def existing_ids(con: Any, ids: list[str], chunk: int = 1000) -> set[str]:
 
 
 def trade_value_rows(con: Any, since: dt.date, until: dt.date) -> list[tuple]:
+    """유니버스 계산용 (date, code, trade_value) 행 — ``since`` 14일 전부터 ``until`` 전날까지.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        since: 구간 시작일(직전 거래일을 찾으려 14일 앞당겨 읽는다).
+        until: 구간 끝(미포함).
+
+    Returns:
+        ``daily_bars_adjusted`` 에서 읽은 (date, code, trade_value) 행들.
+    """
     return fetchall(
         con,
         "SELECT date, code, trade_value FROM daily_bars_adjusted "
@@ -155,7 +225,14 @@ def trade_value_rows(con: Any, since: dt.date, until: dt.date) -> list[tuple]:
 
 
 def last_clean_run_day(con: Any) -> dt.date | None:
-    """실패가 하나도 없던 마지막 수집 런의 KST 날짜(아카이브 원장 포함)."""
+    """실패가 하나도 없던 마지막 수집 런의 KST 날짜(아카이브 원장 포함).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        그 런의 시작일(KST), 원장이 비었으면 ``None``.
+    """
     rows = fetchall(
         con,
         "SELECT run_started FROM news_company_feed_fetches f WHERE status <> 'failed' "
@@ -176,6 +253,14 @@ def write_items(con: Any, items: list[dict], source: str) -> dict[str, int]:
 
     기사는 id 당 하나(가장 이른 createdAt 판), 이미 있는 id 는 건너뛴다.
     (기사, 종목) 쌍은 전부 넣되 이미 있는 쌍은 그대로 둔다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        items: ``item_from_raw`` 가 만든 항목들.
+        source: ``news_company_feed.source`` 에 남길 값.
+
+    Returns:
+        ``articles_seen``·``articles_new``·``pairs_seen``·``pairs_new`` 건수.
     """
     by_article: dict[str, dict] = {}
     for it in items:
@@ -210,6 +295,16 @@ def write_items(con: Any, items: list[dict], source: str) -> dict[str, int]:
 
 
 def item_from_raw(raw: dict, code: str, first_seen: dt.datetime) -> dict:
+    """토스 원본 행 → ``write_items`` 가 받는 항목.
+
+    Args:
+        raw: 피드·아카이브의 원본 기사 dict(``id``·``createdAt``·``title`` 필수).
+        code: 이 기사를 받은 종목코드.
+        first_seen: 처음 받은 시각.
+
+    Returns:
+        ``news_id``·``code``·``created``·``title``·``summary``·``publisher``·``first_seen`` dict.
+    """
     src = raw.get("source")
     publisher = src.get("name") or src.get("code") if isinstance(src, dict) else src
     return {
@@ -226,7 +321,14 @@ def item_from_raw(raw: dict, code: str, first_seen: dt.datetime) -> dict:
 # --- 일일 증분 --------------------------------------------------------------------
 
 def _blocked(r: Any) -> bool:
-    """400 본문이 토스 세션 차단(``invalid-client-state``)인가 — 페이지 한계 400 과 가른다."""
+    """400 본문이 토스 세션 차단(``invalid-client-state``)인가 — 페이지 한계 400 과 가른다.
+
+    Args:
+        r: HTTP 응답 객체(``.json()`` 지원).
+
+    Returns:
+        차단 코드면 ``True``. 본문을 못 읽으면 ``False``.
+    """
     try:
         return ((r.json() or {}).get("error") or {}).get("code") == BLOCKED_ERROR_CODE
     except (ValueError, AttributeError):
@@ -238,6 +340,14 @@ class Fetcher:
 
     def __init__(self, get: Callable[..., Any] | None = None, sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic, interval: float = MIN_INTERVAL) -> None:
+        """수집기를 만든다.
+
+        Args:
+            get: ``httpx.Client.get`` 같은 GET 함수. ``None`` 이면 httpx 클라이언트를 만든다.
+            sleep: 대기 함수(테스트 주입용).
+            clock: 단조 시계(테스트 주입용).
+            interval: 요청 시작 간 최소 간격(초).
+        """
         if get is None:
             import httpx  # noqa: PLC0415 — 테스트는 get 을 주입한다
 
@@ -247,6 +357,19 @@ class Fetcher:
         self._last = -1e9
 
     def page(self, code: str, number: int) -> tuple[int, list[dict]]:
+        """한 종목의 한 페이지를 받는다.
+
+        Args:
+            code: 종목코드.
+            number: 1부터 시작하는 페이지 번호.
+
+        Returns:
+            (HTTP 상태, 원본 행들). 200 이 아니면 행은 빈 리스트.
+
+        Raises:
+            TossBlockedError: 400 이 세션 차단 응답일 때.
+            RuntimeError: 200 인데 ``result.body`` 가 리스트가 아닐 때.
+        """
         wait = self._last + self._interval - self._clock()
         if wait > 0:
             self._sleep(wait)
@@ -264,7 +387,19 @@ class Fetcher:
         return 200, body
 
     def code(self, code: str, since_at: dt.datetime) -> tuple[str, list[dict]]:
-        """(status, raw rows) — status: done | page_cap. 그 밖의 오류는 예외."""
+        """(status, raw rows) — status: done | page_cap. 그 밖의 오류는 예외.
+
+        Args:
+            code: 종목코드.
+            since_at: 이 시각 이후 기사까지 페이지를 넘긴다.
+
+        Returns:
+            (``"done"`` 또는 ``"page_cap"``, ``since_at`` 이후 원본 행들).
+
+        Raises:
+            TossBlockedError: 세션 차단 응답일 때.
+            RuntimeError: 그 밖의 HTTP 오류나 예상과 다른 응답 형식.
+        """
         rows: list[dict] = []
         for number in range(1, MAX_PAGES + 1):
             status, body = self.page(code, number)
@@ -284,6 +419,23 @@ class Fetcher:
 def collect(con: Any, *, since: dt.date | None = None, until: dt.date | None = None,
             fetcher: Fetcher | None = None, now: Callable[[], dt.datetime] | None = None,
             size: int = UNIVERSE_SIZE) -> dict[str, int]:
+    """일일 증분 — 구간 평일 유니버스 합집합의 종목별 뉴스를 받아 적재한다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        since: 시작일. ``None`` 이면 실패 없던 마지막 런의 날짜(없으면 ``until`` 3일 전).
+        until: 끝일. ``None`` 이면 오늘(KST).
+        fetcher: 페이지 수집기(테스트 주입용). ``None`` 이면 새로 만든다.
+        now: 현재 시각 함수(테스트 주입용).
+        size: 하루 유니버스 크기.
+
+    Returns:
+        ``write_items`` 건수에 ``codes``·``fetched_codes``·``failed`` 를 더한 dict.
+
+    Raises:
+        TossBlockedError: 토스 세션 차단을 만났을 때(원장 기록 뒤).
+        RuntimeError: 종목 실패·연속 실패 중단·전 종목 0건일 때(원장 기록 뒤).
+    """
     now = now or (lambda: dt.datetime.now(KST))
     run_started = now()
     until = until or run_started.date()
@@ -349,6 +501,14 @@ def collect(con: Any, *, since: dt.date | None = None, until: dt.date | None = N
 # --- 아카이브 1회 이전 -------------------------------------------------------------------
 
 def load_ledger(path: Path | None) -> list[dict]:
+    """아카이브 증분 원장(jsonl)에서 성공한 런만 시작순으로.
+
+    Args:
+        path: ``ledger.jsonl`` 경로. ``None`` 이거나 없으면 빈 원장.
+
+    Returns:
+        ``status == "ok"`` 인 런 dict 들, ``run_started`` 오름차순.
+    """
     if path is None or not path.exists():
         return []
     runs = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -357,6 +517,21 @@ def load_ledger(path: Path | None) -> list[dict]:
 
 def import_archive(con: Any, archive: Path, ledger: Path | None, size: int = UNIVERSE_SIZE,
                    batch_codes: int = 200) -> dict[str, int]:
+    """daytrade-it 파일 아카이브를 DB 로 한 번 옮긴다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        archive: ``<code>.jsonl``·``<code>.done`` 가 있는 디렉터리.
+        ledger: 증분 원장 경로(없으면 ``None``).
+        size: 증분 런 유니버스를 재계산할 때의 크기.
+        batch_codes: 몇 종목마다 DB 에 쓸지.
+
+    Returns:
+        ``articles_seen``·``articles_new``·``pairs_seen``·``pairs_new``·``codes``·``fetch_rows`` 건수.
+
+    Raises:
+        RuntimeError: 아카이브에 ``.done`` 파일이 하나도 없을 때.
+    """
     runs = load_ledger(ledger)
     spans = [(dt.datetime.fromisoformat(r["run_started"]), dt.datetime.fromisoformat(r["run_finished"]))
              for r in runs]
@@ -369,6 +544,7 @@ def import_archive(con: Any, archive: Path, ledger: Path | None, size: int = UNI
     fetch_rows: list[tuple] = []
 
     def flush() -> None:
+        """모아 둔 ``batch`` 를 쓰고 ``total`` 에 더한 뒤 비운다."""
         nonlocal batch
         if batch:
             s = write_items(con, batch, SOURCE_ARCHIVE)
@@ -446,6 +622,11 @@ def import_archive(con: Any, archive: Path, ledger: Path | None, size: int = UNI
 
 
 def main() -> int:
+    """CLI 진입점 — 일일 증분 또는 ``--import-archive`` 이전.
+
+    Returns:
+        프로세스 종료 코드(성공 시 0).
+    """
     from .storage import connect  # noqa: PLC0415
 
     p = argparse.ArgumentParser(description="토스 종목별 뉴스 피드 → TimescaleDB")

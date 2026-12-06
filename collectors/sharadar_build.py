@@ -33,6 +33,8 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Iterable
+from typing import Any
 
 from pathlib import Path
 
@@ -68,6 +70,17 @@ def build_command(table: str, *, raw: str, store: str) -> list[str]:
 
     콘솔 스크립트는 컨테이너에 설치돼 있지 않다(opt_portfolio 는 ro 마운트 +
     PYTHONPATH 로만 쓴다) — `-c` 로 진입점을 직접 부른다.
+
+    Args:
+        table: 벌크 파일명(``TABLE_KINDS`` 의 키).
+        raw: 벌크 zip 경로.
+        store: 적재할 DuckDB 파일 경로.
+
+    Returns:
+        subprocess 에 넘길 인자 목록.
+
+    Raises:
+        KeyError: ``table`` 이 ``TABLE_KINDS`` 에 없을 때.
     """
     return [
         sys.executable,
@@ -82,7 +95,17 @@ def build_command(table: str, *, raw: str, store: str) -> list[str]:
 
 
 def build(raw_dir: Path, out: Path, *, tables: tuple[str, ...] = tuple(TABLE_KINDS)) -> None:
-    """raw → 새 스토어. 하나라도 실패하면 예외 — 반쪽 스토어는 공개 후보가 아니다."""
+    """raw → 새 스토어. 하나라도 실패하면 예외 — 반쪽 스토어는 공개 후보가 아니다.
+
+    Args:
+        raw_dir: 벌크 zip 들이 있는 디렉터리.
+        out: 새로 지을 DuckDB 파일 경로(있으면 지우고 시작).
+        tables: 적재할 벌크 테이블 이름들.
+
+    Raises:
+        FileNotFoundError: raw zip 이 없을 때.
+        RuntimeError: ``opt-factor ingest`` 가 0 이 아닌 코드로 끝났을 때.
+    """
     raw_dir, out = Path(raw_dir), Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)  # 재시도 시 이전 시도의 잔재 위에 쌓지 않는다
@@ -103,7 +126,16 @@ def build(raw_dir: Path, out: Path, *, tables: tuple[str, ...] = tuple(TABLE_KIN
         print(f"   {time.monotonic() - started:.1f}초", flush=True)
 
 
-def _counts(store: Path, tables) -> dict[str, int | None]:
+def _counts(store: Path, tables: Iterable[str]) -> dict[str, int | None]:
+    """스토어 테이블별 행수(읽기 전용 연결).
+
+    Args:
+        store: DuckDB 파일 경로.
+        tables: 행수를 셀 테이블 이름들.
+
+    Returns:
+        테이블 → 행수. 테이블이 없으면 ``None``.
+    """
     import duckdb
 
     conn = duckdb.connect(str(store), read_only=True)
@@ -119,10 +151,21 @@ def _counts(store: Path, tables) -> dict[str, int | None]:
         conn.close()
 
 
-def validate(new: Path, current: Path, *, expected=EXPECTED_TABLES) -> dict[str, int]:
+def validate(new: Path, current: Path, *, expected: Iterable[str] = EXPECTED_TABLES) -> dict[str, int]:
     """공개 전 게이트. 통과하면 새 스토어의 행수를 돌려준다.
 
     직전 스토어가 없으면(첫 빌드) 비교는 건너뛰고 '비어 있지 않은가'만 본다.
+
+    Args:
+        new: 방금 지은 스토어.
+        current: 지금 서비스 중인 스토어(매니페스트를 그 옆에서 읽는다).
+        expected: 비어 있으면 안 되는 테이블 이름들.
+
+    Returns:
+        테이블 → 새 스토어 행수.
+
+    Raises:
+        GateFailure: 테이블 누락·0행·행수 급감·prices 최신일 후퇴일 때.
     """
     new, current = Path(new), Path(current)
     fresh = _counts(new, expected)
@@ -171,7 +214,17 @@ def validate(new: Path, current: Path, *, expected=EXPECTED_TABLES) -> dict[str,
     return {t: n for t, n in fresh.items() if n is not None}
 
 
-def _max_date(store: Path, table: str, column: str):
+def _max_date(store: Path, table: str, column: str) -> Any:
+    """스토어 한 테이블 한 컬럼의 최댓값(읽기 전용 연결).
+
+    Args:
+        store: DuckDB 파일 경로.
+        table: 테이블 이름.
+        column: 컬럼 이름.
+
+    Returns:
+        최댓값(보통 ``date``). 테이블이 없거나 비었으면 ``None``.
+    """
     import duckdb
 
     conn = duckdb.connect(str(store), read_only=True)
@@ -187,12 +240,26 @@ def _max_date(store: Path, table: str, column: str):
 
 
 def manifest_path(store: Path) -> Path:
-    """스토어 옆에 두는 빌드 계보 파일 — 게이트의 비교 기준선."""
+    """스토어 옆에 두는 빌드 계보 파일 — 게이트의 비교 기준선.
+
+    Args:
+        store: 스토어 경로.
+
+    Returns:
+        ``<store>.manifest.json`` 경로.
+    """
     return Path(store).with_name(f"{Path(store).name}.manifest.json")
 
 
 def read_build_manifest(store: Path) -> dict:
-    """직전 빌드 기록. 없거나 깨졌으면 빈 dict — 비교를 건너뛸 뿐이다."""
+    """직전 빌드 기록. 없거나 깨졌으면 빈 dict — 비교를 건너뛸 뿐이다.
+
+    Args:
+        store: 스토어 경로.
+
+    Returns:
+        ``counts``·``newest`` 키를 가진 매니페스트 dict, 또는 빈 dict.
+    """
     try:
         with open(manifest_path(store), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -201,8 +268,14 @@ def read_build_manifest(store: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def write_build_manifest(store: Path, counts: dict, *, newest=None) -> None:
-    """공개한 스토어의 수치를 남긴다. 다음 실행의 게이트가 이걸 읽는다."""
+def write_build_manifest(store: Path, counts: dict, *, newest: Any = None) -> None:
+    """공개한 스토어의 수치를 남긴다. 다음 실행의 게이트가 이걸 읽는다.
+
+    Args:
+        store: 공개된 스토어 경로.
+        counts: 테이블 → 행수.
+        newest: prices 최신일(문자열로 저장). 없으면 ``None``.
+    """
     path = manifest_path(store)
     payload = {
         "counts": {k: int(v) for k, v in counts.items()},
@@ -220,12 +293,20 @@ def write_build_manifest(store: Path, counts: dict, *, newest=None) -> None:
         raise
 
 
-def publish(new: Path, dest: Path, *, keep: int = 2, counts=None, newest=None) -> None:
+def publish(new: Path, dest: Path, *, keep: int = 2, counts: dict | None = None,
+            newest: Any = None) -> None:
     """새 스토어를 제자리에 갈아끼운다.
 
     ``os.replace`` 는 원자적이다. 이 순간 스토어를 열고 있던 프로세스는 옛
     inode 를 계속 읽으므로 연구가 중간에 깨지지 않고, 다음에 여는 쪽부터 새
     데이터를 본다. DuckDB 배타 락을 피해 가는 것이 아니라, 애초에 마주치지 않는다.
+
+    Args:
+        new: 게이트를 통과한 새 스토어.
+        dest: 공개 경로(기존 스토어는 ``.prev<시각>`` 으로 밀린다).
+        keep: 남길 직전 세대 수. 0 이면 모두 지운다.
+        counts: 매니페스트에 남길 행수. ``None`` 이면 매니페스트를 안 쓴다.
+        newest: 매니페스트에 남길 prices 최신일.
     """
     new, dest = Path(new), Path(dest)
     if dest.exists():
@@ -241,6 +322,14 @@ def publish(new: Path, dest: Path, *, keep: int = 2, counts=None, newest=None) -
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 진입점 — 빌드 → 게이트 → (선택) 공개.
+
+    Args:
+        argv: 인자 목록. ``None`` 이면 ``sys.argv``.
+
+    Returns:
+        프로세스 종료 코드(성공 시 0). 실패는 예외로 끝난다.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw-dir", default=os.environ.get("US_RAW_DIR", "/opt/us-data/sharadar/raw"))
     parser.add_argument("--store", default=os.environ.get("US_DATA_STORE", "/opt/us-data/us_micro.duckdb"))

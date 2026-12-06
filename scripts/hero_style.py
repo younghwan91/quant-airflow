@@ -23,10 +23,15 @@ README 삽입 (배지 줄 바로 아래):
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
+from matplotlib.figure import Figure
 
 P = {
     "light": dict(
@@ -50,8 +55,12 @@ P = {
 SERIES = ["blue", "amber", "green", "violet"]  # 범주 색 고정 순서
 
 
-def _font():
-    """시스템 글꼴 파일을 직접 등록한다 (matplotlib 캐시가 OTF 를 놓치는 경우 대비)."""
+def _font() -> str:
+    """시스템 글꼴 파일을 직접 등록한다 (matplotlib 캐시가 OTF 를 놓치는 경우 대비).
+
+    Returns:
+        등록된 글꼴 중 선호 순서상 첫 번째 이름(없으면 ``"DejaVu Sans"``).
+    """
     import glob
     for pat in ("/usr/share/fonts/**/NotoSansKR*", "/usr/share/fonts/**/NotoSansCJK*", str(__import__("pathlib").Path.home() / ".local/share/fonts/**/NotoSansKR*")):
         for f in glob.glob(pat, recursive=True):
@@ -67,6 +76,14 @@ def _font():
 
 
 def apply(mode: str) -> dict:
+    """``mode`` 팔레트로 matplotlib rcParams 를 설정한다.
+
+    Args:
+        mode: ``"light"`` 또는 ``"dark"``.
+
+    Returns:
+        그 모드의 팔레트 dict(``P[mode]``).
+    """
     p = P[mode]
     plt.rcParams.update({
         "font.family": "sans-serif", "font.sans-serif": [_font(), "Noto Sans KR", "DejaVu Sans"],
@@ -86,8 +103,23 @@ def apply(mode: str) -> dict:
     return p
 
 
-def render_both(draw, out_dir="docs/images", name="hero", figsize=(12, 5), ncols=1, nrows=1, **subplot_kw):
-    """draw(fig, ax_or_axes, p) 를 light/dark 로 두 번 호출해 PNG 두 장을 저장한다."""
+def render_both(draw: Callable[[Figure, Any, dict], None], out_dir: str = "docs/images", name: str = "hero",
+                figsize: tuple[float, float] = (12, 5), ncols: int = 1, nrows: int = 1,
+                **subplot_kw: Any) -> list[Path]:
+    """draw(fig, ax_or_axes, p) 를 light/dark 로 두 번 호출해 PNG 두 장을 저장한다.
+
+    Args:
+        draw: ``(fig, ax_or_axes, palette)`` 를 받아 그리는 함수.
+        out_dir: 저장 디렉터리(없으면 만든다).
+        name: 파일 이름 접두(``<name>-light.png``·``<name>-dark.png``).
+        figsize: 그림 크기(인치).
+        ncols: 서브플롯 열 수.
+        nrows: 서브플롯 행 수.
+        **subplot_kw: ``plt.subplots`` 에 그대로 넘길 인자.
+
+    Returns:
+        저장한 PNG 경로 두 개(light, dark 순).
+    """
     import pathlib
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -103,6 +135,12 @@ def render_both(draw, out_dir="docs/images", name="hero", figsize=(12, 5), ncols
     return paths
 
 
-def caption(fig, text: str, p: dict):
-    """그림 아래 한 줄 출처/설명 (ink3 색, 작은 글자)."""
+def caption(fig: Figure, text: str, p: dict) -> None:
+    """그림 아래 한 줄 출처/설명 (ink3 색, 작은 글자).
+
+    Args:
+        fig: 캡션을 붙일 그림.
+        text: 캡션 문장.
+        p: 현재 모드 팔레트.
+    """
     fig.text(0.0, -0.02, text, color=p["ink3"], fontsize=9.5, ha="left", va="top", transform=fig.transFigure)

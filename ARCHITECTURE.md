@@ -209,8 +209,7 @@ DAG 가 부르지 않는 수집기(수동 백필·재계산 전용): `adjusted_v
 `listed_naver_ref`(`daily_bars_listed_naver`), `supply_demand`(단독 수급, `combined` 의 짝). 근거: `collectors/` 파일 목록과
 `docs/schema.md` 의 테이블별 "채우는 쪽" 서술.
 
-DB 를 직접 쓰지 않는 보조 스크립트: `scripts/sync_to_timescale.py`(sqlite → Timescale, `KR_QUANT_SQLITE_PATH` 를 읽는다),
-`scripts/demo_survivorship.py`(README 데모, 합성 데이터), `scripts/make_hero.py`·`hero_style.py`(README 그림).
+DB 를 직접 쓰지 않는 보조 스크립트: `scripts/demo_survivorship.py`(README 데모, 합성 데이터), `scripts/make_hero.py`·`hero_style.py`(README 그림).
 
 ## 5. 사양 표
 

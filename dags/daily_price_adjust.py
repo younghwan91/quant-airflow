@@ -78,7 +78,8 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_
     max_active_runs=1,
     tags=["swing-it", "maintenance", "price-adjust"],
 )
-def daily_price_adjust():
+def daily_price_adjust() -> None:
+    """``daily_collection`` 뒤 조정주가를 다시 만드는 평일 DAG."""
 
     # 일봉 수집이 **끝났는지** 직접 확인한다. 두 DAG 는 같은 평일에 돌지만 시각이
     # 달라(16:00 vs 16:55) 데이터 인터벌이 어긋나므로 execution_delta 로 그 55분을
@@ -101,6 +102,7 @@ def daily_price_adjust():
 
     @task(**DEFAULT_TASK_KW)
     def rebuild_adjusted() -> None:
+        """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 다시 만든다."""
         run_collector(
             [
                 sys.executable, "-m", "swing_it.price_adjust",

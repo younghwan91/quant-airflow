@@ -55,10 +55,12 @@ from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, dart_env, run_collector, 
     max_active_runs=1,
     tags=["kr-quant", "maintenance", "delisted"],
 )
-def weekly_delisted_stocks():
+def weekly_delisted_stocks() -> None:
+    """상장폐지 종목 마스터와 그 종목들의 일봉·주식수·수급 백필 주간 DAG."""
 
     @task(**DEFAULT_TASK_KW)
     def collect_delisted() -> None:
+        """KRX 상장폐지종목 마스터를 수집한다."""
         run_collector([
             sys.executable, "-m", "collectors.krx_delisted",
             "--db", timescale_dsn(),

@@ -48,11 +48,26 @@ WI26 = (
 
 
 def _strip(name: str | None) -> str | None:
+    """지수명 앞의 ``WICS ``·``WI26 `` 접두를 뗀다.
+
+    Args:
+        name: 원천 지수·섹터 이름.
+
+    Returns:
+        접두를 뗀 이름. 빈 값이면 그대로.
+    """
     return name.removeprefix("WICS ").removeprefix("WI26 ").strip() if name else name
 
 
 def week_starts(days: Iterable[dt.date]) -> list[dt.date]:
-    """거래일들 → ISO 주마다 첫 거래일."""
+    """거래일들 → ISO 주마다 첫 거래일.
+
+    Args:
+        days: 거래일들(순서 무관).
+
+    Returns:
+        ISO 주마다 가장 이른 거래일을 오름차순으로.
+    """
     first: dict[tuple[int, int], dt.date] = {}
     for d in sorted(days):
         first.setdefault(d.isocalendar()[:2], d)
@@ -60,8 +75,21 @@ def week_starts(days: Iterable[dt.date]) -> list[dt.date]:
 
 
 class Fetcher:
+    """wiseindex 구성종목 조회기. 요청 사이를 ``MIN_INTERVAL`` 초 이상 벌린다.
+
+    Attributes:
+        calls: 지금까지 보낸 요청 수.
+    """
+
     def __init__(self, get: Callable[..., Any] | None = None, sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
+        """조회기를 만든다.
+
+        Args:
+            get: ``httpx.Client.get`` 같은 GET 함수. ``None`` 이면 httpx 클라이언트를 만든다.
+            sleep: 대기 함수(테스트 주입용).
+            clock: 단조 시계(테스트 주입용).
+        """
         if get is None:
             import httpx  # noqa: PLC0415 — 테스트는 get 을 주입한다
 
@@ -70,6 +98,18 @@ class Fetcher:
         self.calls = 0
 
     def members(self, day: dt.date, sec_cd: str) -> list[dict]:
+        """그날 한 지수의 구성종목.
+
+        Args:
+            day: 기준일.
+            sec_cd: 섹터·중분류·WI26 지수 코드.
+
+        Returns:
+            응답 ``list`` 항목들(없으면 빈 리스트).
+
+        Raises:
+            httpx.HTTPStatusError: 응답이 4xx/5xx 일 때(``raise_for_status``).
+        """
         wait = self._last + MIN_INTERVAL - self._clock()
         if wait > 0:
             self._sleep(wait)
@@ -81,7 +121,18 @@ class Fetcher:
 
 
 def snapshot(fetcher: Fetcher, day: dt.date) -> tuple[list[tuple], int]:
-    """하루치 행과, 중분류·WI26 둘 다 못 붙인 구성원 수."""
+    """하루치 행과, 중분류·WI26 둘 다 못 붙인 구성원 수.
+
+    Args:
+        fetcher: 구성종목 조회기.
+        day: 스냅샷 기준일.
+
+    Returns:
+        (``wics_membership`` 행들, 중분류·WI26 둘 다 없는 구성원 수).
+
+    Raises:
+        RuntimeError: 섹터 응답이 전부 비었을 때.
+    """
     sector: dict[str, tuple[str, str | None]] = {}
     for s in SECTORS:
         for x in fetcher.members(day, s):
@@ -104,10 +155,32 @@ def snapshot(fetcher: Fetcher, day: dt.date) -> tuple[list[tuple], int]:
 
 
 def _as_date(v: Any) -> dt.date:
+    """DB 값(date 또는 ``YYYY-MM-DD...`` 문자열)을 ``date`` 로.
+
+    Args:
+        v: ``date`` 또는 문자열.
+
+    Returns:
+        ``datetime.date``.
+    """
     return v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v)[:10])
 
 
 def collect(con: Any, fetcher: Fetcher, *, since: dt.date, until: dt.date) -> dict[str, int]:
+    """구간 안 주마다 첫 거래일의 스냅샷을 받아 적재한다. 이미 있는 날짜는 건너뛴다.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        fetcher: 구성종목 조회기.
+        since: 구간 시작일.
+        until: 구간 끝일(포함).
+
+    Returns:
+        ``weeks``·``already``·``written``·``rows``·``unassigned`` 건수.
+
+    Raises:
+        RuntimeError: 어느 거래일의 섹터 응답이 전부 비었을 때.
+    """
     days = [_as_date(r[0]) for r in fetchall(
         con, "SELECT date FROM daily_bars WHERE code='005930' AND date >= ? AND date <= ?",
         (since.isoformat(), until.isoformat()))]
@@ -129,6 +202,11 @@ def collect(con: Any, fetcher: Fetcher, *, since: dt.date, until: dt.date) -> di
 
 
 def main() -> int:
+    """CLI 진입점 — 구간 WICS 스냅샷을 수집한다.
+
+    Returns:
+        프로세스 종료 코드(성공 시 0).
+    """
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", required=True)
     ap.add_argument("--since", default="2019-01-01")

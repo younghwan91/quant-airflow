@@ -65,6 +65,9 @@ def _host() -> str:
     Airflow 컨테이너 안에서 ``gethostname()`` 은 12자리 컨테이너 ID 라
     ``up -d`` 마다 바뀌고 어느 호스트인지 알 수 없다 — compose 가 ``ALERT_HOST`` 를
     넣어준다. 호스트 크론은 진짜 hostname(simnode/trader)이 나온다.
+
+    Returns:
+        ``ALERT_HOST`` 값, 없으면 ``socket.gethostname()``.
     """
     return os.environ.get("ALERT_HOST") or socket.gethostname()
 
@@ -75,6 +78,15 @@ def format_message(level: str, title: str, body: str = "", *, host: str | None =
     두 노드가 한 채널을 쓰므로 host 가 첫 글자다. 본문은 **자른 뒤** 펜스로 감싼다 —
     감싼 뒤 자르면 닫는 펜스가 날아가 다음 메시지까지 코드로 보인다. 그래서 마지막에
     통째로 자르는 일도 없다: 예산을 제목 길이에서 먼저 계산한다.
+
+    Args:
+        level: ``warn``/``error``/``info``. 모르는 값은 ``info`` 이모지로 찍는다.
+        title: 제목. 마스킹 뒤 ``TITLE_LIMIT`` 자에서 자른다.
+        body: 본문. 비면 제목 줄만 돌려준다.
+        host: 머리에 찍을 호스트 이름. 비우면 :func:`_host`.
+
+    Returns:
+        Discord ``content`` 2,000자 안에 들어가는 메시지 문자열.
     """
     host = host or _host()
     title = mask_secrets(title).strip()
@@ -101,6 +113,17 @@ def format_task_failure(
 
     Airflow 없이 테스트하려고 여기 둔다 — ``_common`` 은 ``airflow.models`` 를 import 해
     CI(에어플로 미설치)에서 import 자체가 안 된다.
+
+    Args:
+        dag_id: 실패한 DAG ID.
+        task_id: 실패한 태스크 ID.
+        run_id: DAG 런 ID.
+        try_number: 마지막 시도 번호.
+        exc_text: 예외 문자열. ``EXC_LIMIT`` 자에서 자른다.
+        log_url: 태스크 로그 URL.
+
+    Returns:
+        ``(title, body)`` 튜플 — 그대로 :func:`notify` 에 넘긴다.
     """
     title = f"Airflow {dag_id}.{task_id} 최종 실패 (try {try_number})"
     exc = (exc_text or "").strip()
@@ -111,11 +134,22 @@ def format_task_failure(
 
 
 def _log_path() -> Path:
+    """로컬 감사 로그 경로.
+
+    Returns:
+        ``ALERT_LOG`` 값, 없으면 ``~/logs/quant-airflow/alerts.log``.
+    """
     return Path(os.environ.get("ALERT_LOG") or Path.home() / "logs" / "quant-airflow" / "alerts.log")
 
 
 def _append_log(level: str, title: str, body: str) -> None:
-    """로컬 감사 로그 한 건 — 본문은 **원문 전체**(마스킹만). 실패는 삼킨다."""
+    """로컬 감사 로그 한 건 — 본문은 **원문 전체**(마스킹만). 실패는 삼킨다.
+
+    Args:
+        level: 알림 수준.
+        title: 제목(마스킹해서 쓴다).
+        body: 본문(마스킹해서 줄마다 들여 쓴다).
+    """
     try:
         path = _log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +166,14 @@ def notify(level: str, title: str, body: str = "") -> bool:
     """알림 한 건. 웹훅 전송 성공이면 True — URL 없음·전송 실패·그 외 전부 False.
 
     예외는 **어떤 경우에도** 밖으로 나가지 않는다 (모듈 docstring).
+
+    Args:
+        level: ``warn``/``error``/``info``.
+        title: 제목.
+        body: 본문. 로컬 로그엔 전부, 웹훅엔 잘라서 보낸다.
+
+    Returns:
+        웹훅 전송에 성공했으면 ``True``, 그 밖은 전부 ``False``.
     """
     try:
         _append_log(level, title, body)
@@ -160,7 +202,11 @@ def notify(level: str, title: str, body: str = "") -> bool:
 
 
 def _read_stdin() -> str:
-    """stdin 본문. 닫혀 있거나 tty 면 빈 문자열, 비 UTF-8 은 치환 — 여기서 죽지 않는다."""
+    """stdin 본문. 닫혀 있거나 tty 면 빈 문자열, 비 UTF-8 은 치환 — 여기서 죽지 않는다.
+
+    Returns:
+        stdin 전체를 UTF-8(치환)로 푼 문자열. 읽을 수 없으면 빈 문자열.
+    """
     try:
         stream = sys.stdin
         if stream is None or stream.isatty():
@@ -174,7 +220,15 @@ def _read_stdin() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI. 항상 0 — 크론 줄의 종료코드를 바꾸지 않는다."""
+    """CLI. 항상 0 — 크론 줄의 종료코드를 바꾸지 않는다.
+
+    Args:
+        argv: ``<level> <title> [body...]``. ``None`` 이면 ``sys.argv[1:]``.
+            body 가 없으면 stdin 을 본문으로 읽는다.
+
+    Returns:
+        언제나 0.
+    """
     try:
         args = sys.argv[1:] if argv is None else argv
         if len(args) < 2:
