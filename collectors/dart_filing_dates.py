@@ -20,8 +20,18 @@ DART 일한도(키당 20,000)를 매일 도는 daily_earnings·daily_news 와 �
 ``--max-calls`` 에서 멈추고, 다 훑은 종목은 ``backfill_markers``
 (``dart_filing_dates``) 에 남겨 다음 실행이 이어 받는다.
 
+**증분(창) 모드** — 위 백필은 다 훑은 종목을 마커로 건너뛰어 매일 다시 돌려도 새 공시를 못 본다
+(2026-10-12 백필 뒤 정기 수집이 없어 12-06 까지 max(rcept_dt)=10-12 로 멈췄고, swing-it pead_rank_F1 이
+2026Q3 을 통째로 버렸다). ``--recent-days N`` 은 corp_code 없이 접수일 창(최근 N일)으로 ``list.json`` 을
+훑는다 — 종목 수와 무관하게 창 안 공시 수/100 호출이다. DART 는 corp_code 없는 기간 검색을 3개월로 묶어
+``--window-since`` 로 긴 구간을 주면 ``WINDOW_CHUNK_DAYS`` 씩 나눈다. 대상은 백필과 같은 유니버스
+(``earnings`` 에 있는 종목)다. 창 안 원천 공시가 하나도 없으면 예외다(CLAUDE.md §5) — 거래소공시(I)는
+영업일마다 수백 건이라 며칠 창이 비는 건 장애다. 실적 공시 0건은 비수기엔 정상이라 예외가 아니다.
+
 CLI:
-    python -m collectors.dart_filing_dates --db <DSN> [--since 2019-01-01] [--max-calls 8000]
+    python -m collectors.dart_filing_dates --db <DSN> [--since 2019-01-01] [--max-calls 8000]   # 백필
+    python -m collectors.dart_filing_dates --db <DSN> --recent-days 14 [--max-calls 400]        # 매일
+    python -m collectors.dart_filing_dates --db <DSN> --window-since 2026-10-06 [--types A,I]   # 빈 구간
 """
 
 from __future__ import annotations
@@ -32,6 +42,7 @@ import datetime as dt
 import re
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
@@ -50,6 +61,8 @@ PAGE_COUNT = 100
 MIN_INTERVAL = 0.15
 # 정기공시(A)와 거래소공시(I) — 잠정실적은 공정공시, 손익구조변경은 수시공시로 둘 다 I 다.
 PBLNTF_TYPES = ("A", "I")
+#: corp_code 없는 기간 검색은 DART 가 3개월로 묶는다 — 넉넉히 안쪽으로 자른다.
+WINDOW_CHUNK_DAYS = 80
 
 #: 원본 공시에 첨부를 덧붙이면 원본 보고서명 앞에 붙는 접두 — 접수번호·접수일은 원본 그대로다.
 ATTACHMENT_ADDED = "[첨부추가]"
@@ -152,18 +165,33 @@ class Lister:
                 raise RuntimeError(f"DART list.json status {status}: {body.get('message')}")
             return body
 
+    def _all_pages(self, params: dict) -> list[dict]:
+        out: list[dict] = []
+        page = 1
+        while True:
+            body = self._page({**params, "page_no": page, "page_count": PAGE_COUNT})
+            out.extend(body.get("list") or [])
+            if page >= int(body.get("total_page") or 0):
+                return out
+            page += 1
+
     def filings(self, corp_code: str, since: dt.date, until: dt.date) -> list[dict]:
         out: list[dict] = []
         for ty in PBLNTF_TYPES:
-            page = 1
-            while True:
-                body = self._page({"corp_code": corp_code, "bgn_de": since.strftime("%Y%m%d"),
-                                   "end_de": until.strftime("%Y%m%d"), "pblntf_ty": ty,
-                                   "page_no": page, "page_count": PAGE_COUNT})
-                out.extend(body.get("list") or [])
-                if page >= int(body.get("total_page") or 0):
-                    break
-                page += 1
+            out.extend(self._all_pages({"corp_code": corp_code, "bgn_de": since.strftime("%Y%m%d"),
+                                        "end_de": until.strftime("%Y%m%d"), "pblntf_ty": ty}))
+        return out
+
+    def window(self, since: dt.date, until: dt.date, types: tuple[str, ...] = PBLNTF_TYPES) -> list[dict]:
+        """corp_code 없이 접수일 창 ``[since, until]`` 의 전 공시 — ``WINDOW_CHUNK_DAYS`` 씩 나눠 묻는다."""
+        out: list[dict] = []
+        start = since
+        while start <= until:
+            end = min(until, start + dt.timedelta(days=WINDOW_CHUNK_DAYS - 1))
+            for ty in types:
+                out.extend(self._all_pages({"bgn_de": start.strftime("%Y%m%d"),
+                                            "end_de": end.strftime("%Y%m%d"), "pblntf_ty": ty}))
+            start = end + dt.timedelta(days=1)
         return out
 
 
@@ -197,17 +225,64 @@ def collect(con: Any, lister: Lister, corp_map: dict[str, str], *, since: dt.dat
     return stats
 
 
+def collect_window(con: Any, lister: Lister, *, since: dt.date, until: dt.date,
+                   types: tuple[str, ...] = PBLNTF_TYPES) -> dict[str, int]:
+    """접수일 창 ``[since, until]`` 을 corp_code 없이 훑어 ``earnings`` 종목의 실적 공시를 넣는다.
+
+    창을 **다 받은 뒤에만** 넣는다. DART 는 최신 공시부터 주므로 호출 상한에서 중간에 멈춘 채 넣으면
+    같은 분기의 늦은 공시(삼성전자 말일 확정 잠정)만 보고 넣을 수 있고, ``on_conflict="nothing"``
+    이라 그 뒤 이른 원본이 와도 못 바로잡는다. 그래서 ``QuotaExhausted`` 는 아무것도 안 쓰고 올린다.
+    """
+    if since > until:
+        raise ValueError(f"창이 거꾸로다: {since} > {until}")
+    filings = lister.window(since, until, types)   # QuotaExhausted 는 그대로 올린다 — 태스크 실패
+    if not filings:
+        raise RuntimeError(f"DART list.json 이 {since}~{until} ({','.join(types)}) 에 공시를 하나도 안 줬다 "
+                           "— 영업일 창이 통째로 비는 건 장애다(CLAUDE.md §5)")
+    universe = {r[0] for r in fetchall(con, "SELECT DISTINCT code FROM earnings", ())}
+    by_code: dict[str, list[dict]] = defaultdict(list)
+    for f in filings:
+        code = (f.get("stock_code") or "").strip()
+        if code in universe:
+            by_code[code].append(f)
+    rows = [r for code in sorted(by_code) for r in earliest(code, by_code[code])]
+    inserted = insert_earnings_disclosures(con, rows)
+    return {"listed": len(filings), "codes": len(by_code), "candidates": len(rows), "rows": inserted,
+            "calls": lister.calls}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", required=True)
     ap.add_argument("--since", default="2019-01-01")
     ap.add_argument("--max-calls", type=int, default=8000,
                     help="이번 실행의 list.json 호출 상한 — 일한도를 daily_earnings·daily_news 와 나눠 쓴다")
+    win = ap.add_mutually_exclusive_group()
+    win.add_argument("--recent-days", type=int,
+                     help="증분 모드 — 최근 N일 접수 창을 corp_code 없이 훑는다(백필 마커 무관)")
+    win.add_argument("--window-since", help="증분 모드 — 이 날짜부터 오늘까지(빈 구간 채우기)")
+    ap.add_argument("--types", default=",".join(PBLNTF_TYPES),
+                    help="증분 모드의 pblntf_ty (기본 A,I — 정기공시·거래소공시)")
     args = ap.parse_args()
     keys = collect_keys()
     if not keys:
         print("DART_API_KEY 가 없다", file=sys.stderr)
         return 2
+
+    if args.recent_days is not None or args.window_since:
+        until = dt.date.today()
+        if args.recent_days is not None:
+            if args.recent_days < 1:
+                ap.error("--recent-days 는 1 이상")
+            since = until - dt.timedelta(days=args.recent_days - 1)
+        else:
+            since = dt.date.fromisoformat(args.window_since)
+        types = tuple(t.strip() for t in args.types.split(",") if t.strip())
+        con = connect(args.db)
+        stats = collect_window(con, Lister(keys, max_calls=args.max_calls), since=since, until=until, types=types)
+        print(f"창 {since}~{until} ({','.join(types)}) | " + " | ".join(f"{k} {v}" for k, v in stats.items()),
+              flush=True)
+        return 0
 
     from krx_fundamentals_client import DartScraper  # noqa: PLC0415
 

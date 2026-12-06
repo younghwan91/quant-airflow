@@ -22,6 +22,7 @@ Airflow(LocalExecutor) DAG 22개, 그중 20개가 스케줄로 돈다. 모든 �
 | 실적 (point-in-time) | DART | `earnings` | `daily_earnings` 평일 16:00 · `earnings_backfill` 일 10:00 |
 | 상장주식수 (point-in-time) | 키움 · DART | `shares_outstanding_history` · `shares_original_filing`(처음 공개된 날·그때 값) | `weekly_listed_shares` 화 10:10 · `monthly_listed_shares_backfill` 매월 1일 |
 | WICS 섹터·산업군 주간 스냅샷 | wiseindex | `wics_membership` | `weekly_wics` 화 18:25 |
+| 실적 공시 접수일(잠정·정기보고서) | DART | `earnings_disclosures` | `daily_dart_filing_dates` 평일 20:10 (최근 14일 창) |
 | 상장폐지 종목 복원 | KRX · 네이버 · DART | `delisted_stocks` · `daily_bars`(`source='naver'`) | `weekly_delisted_stocks` 토 10:05 |
 | 컨센서스 · 증권사 리포트 | 네이버 | `consensus` · `naver_research_reports` | `daily_consensus` 평일 17:00 · `daily_naver_research` 매일 05:40 |
 | 뉴스·공시 + LLM 판정 | 토스증권 · DART | `news_articles` · `news_company_feed` · `news_judgments` | `premarket_news_judgment` 평일 08:45 · `daily_news` 10:05/16:05 · `daily_toss_company_news` 17:10 |
@@ -29,7 +30,7 @@ Airflow(LocalExecutor) DAG 22개, 그중 20개가 스케줄로 돈다. 모든 �
 | 히스토리 깊이 유지 | 키움 | 업종지수 · 공매도 · 신용 | `weekly_history_backfill` 일 11:00 |
 | 전날 실패분 재수집 | 키움 | — | `daily_collection_catchup` 평일 10:05 |
 
-꺼진 DAG 둘: `daily_sharadar`(미국, 아래 참고)·`daily_krx_shares`(KRX 소스가 로그인 벽으로 막혀 수동 전용). 시각은 모두 KST. 소스 호출·파싱은 [kiwoom-client](https://github.com/younghwan91/kiwoom-client)·[krx-fundamentals-client](https://github.com/younghwan91/krx-fundamentals-client)·[krx-news-client](https://github.com/younghwan91/krx-news-client) 에 있고, 이 레포의 `collectors/` 는 조립·적재만 한다. `earnings_disclosures`(실적 공시 접수일)와 `shares_original_filing` 은 아직 정기 DAG 가 없어 수동으로 채운다.
+꺼진 DAG 둘: `daily_sharadar`(미국, 아래 참고)·`daily_krx_shares`(KRX 소스가 로그인 벽으로 막혀 수동 전용). 시각은 모두 KST. 소스 호출·파싱은 [kiwoom-client](https://github.com/younghwan91/kiwoom-client)·[krx-fundamentals-client](https://github.com/younghwan91/krx-fundamentals-client)·[krx-news-client](https://github.com/younghwan91/krx-news-client) 에 있고, 이 레포의 `collectors/` 는 조립·적재만 한다. `shares_original_filing` 은 아직 정기 DAG 가 없어 수동으로 채운다.
 
 **미국(Sharadar)은 멈춰 있다.** 2026-09-14 구독 해지 이후 `daily_sharadar` 는 `schedule=None` 이고 DuckDB 스토어는 09-11 빌드에서 멈췄다. 벌크 스냅샷 → 재구축 → 검증 → `os.replace` 공개 설계는 [`docs/sharadar.md`](sharadar.md) 에 그대로 남겨 뒀다.
 

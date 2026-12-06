@@ -22,6 +22,7 @@ New here? Start with the [README](../README.en.md).
 | Earnings (point-in-time) | DART | `earnings` | `daily_earnings` Weekdays 16:00 · `earnings_backfill` Sun 10:00 |
 | Shares outstanding (point-in-time) | Kiwoom · DART | `shares_outstanding_history` · `shares_original_filing` (first filing date & value) | `weekly_listed_shares` Tue 10:10 · `monthly_listed_shares_backfill` 1st of month |
 | WICS sector & industry weekly snapshot | wiseindex | `wics_membership` | `weekly_wics` Tue 18:25 |
+| Earnings filing receipt dates (preliminary & periodic) | DART | `earnings_disclosures` | `daily_dart_filing_dates` weekdays 20:10 (last 14 days) |
 | Delisted stock restoration | KRX · Naver · DART | `delisted_stocks` · `daily_bars` (`source='naver'`) | `weekly_delisted_stocks` Sat 10:05 |
 | Consensus · Broker research reports | Naver | `consensus` · `naver_research_reports` | `daily_consensus` Weekdays 17:00 · `daily_naver_research` Daily 05:40 |
 | News & disclosures + LLM judgment | Toss Securities · DART | `news_articles` · `news_company_feed` · `news_judgments` | `premarket_news_judgment` Weekdays 08:45 · `daily_news` 10:05/16:05 · `daily_toss_company_news` 17:10 |
@@ -29,7 +30,7 @@ New here? Start with the [README](../README.en.md).
 | History depth maintenance | Kiwoom | Sector index · Short selling · Credit | `weekly_history_backfill` Sun 11:00 |
 | Previous-day failure catch-up | Kiwoom | — | `daily_collection_catchup` Weekdays 10:05 |
 
-Two disabled DAGs: `daily_sharadar` (US equities, see below) and `daily_krx_shares` (manual-only because the KRX source is behind a login wall). All times are KST. API calls and parsing live in [kiwoom-client](https://github.com/younghwan91/kiwoom-client), [krx-fundamentals-client](https://github.com/younghwan91/krx-fundamentals-client), and [krx-news-client](https://github.com/younghwan91/krx-news-client); `collectors/` in this repo only assembles and loads. `earnings_disclosures` (filing receipt dates) and `shares_original_filing` do not yet have scheduled DAGs and are populated manually.
+Two disabled DAGs: `daily_sharadar` (US equities, see below) and `daily_krx_shares` (manual-only because the KRX source is behind a login wall). All times are KST. API calls and parsing live in [kiwoom-client](https://github.com/younghwan91/kiwoom-client), [krx-fundamentals-client](https://github.com/younghwan91/krx-fundamentals-client), and [krx-news-client](https://github.com/younghwan91/krx-news-client); `collectors/` in this repo only assembles and loads. `shares_original_filing` does not yet have a scheduled DAG and is populated manually.
 
 **US equities (Sharadar) are paused.** Following subscription cancellation on 2026-09-14, `daily_sharadar` has `schedule=None` and the DuckDB store remains frozen at the 09-11 build. The bulk snapshot → rebuild → validate → `os.replace` publish design is preserved in [`docs/sharadar.md`](sharadar.md).
 
