@@ -18,7 +18,8 @@
   이것만 최근 며칠치 넘긴다 — 종목별 목록 3,700회 대신 몇 회.
 
 대상 = stocks(6자리) ∪ daily_bars_delisted_naver 코드(028 의 폐지 유니버스). 조회한 코드는 backfill_markers 로
-남겨 재실행 때 건너뛴다(자료 유무 무관).
+남겨 재실행 때 건너뛴다(자료 유무 무관). 단 408·429·5xx·네트워크 같은 **일시 실패**는 "자료 없음"(404 등)이 아니다 —
+그 종목·리포트는 저장도 마커도 하지 않고 다음 실행이 다시 받으며, 일시 실패 비율이 문턱을 넘으면 exit 1(감사 M-02).
 
 CLI:
     python -m collectors.naver_mstock trend --db <DSN>               # 2008-01~ 전 종목
@@ -38,6 +39,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from .settings import LIMITS
 from .storage import _upsert, checked_codes, connect, default_db_path, fetchall, mark_checked
 
 BASE = "https://m.stock.naver.com/api"
@@ -51,23 +53,32 @@ TREND_COLUMNS = ["code", "date", "close", "volume", "foreign_hold_ratio",
                  "foreign_net", "institution_net", "individual_net", "source"]
 RESEARCH_COLUMNS = ["research_id", "code", "item_name", "broker", "write_date", "title", "category",
                     "opinion", "goal_price", "prev_goal_price", "price_at_write", "attach_url", "source"]
+TRANSIENT_STATUS = (408, 429)  # 4xx 지만 "요청이 틀렸다" 가 아니라 "지금은 안 된다" — 재시도 대상
+MAX_TRANSIENT_RATIO = LIMITS.sweep.max_fail_ratio  # 0.2 — 키움 스윕(kiwoom_cli.sweep_exit_code)과 같은 문턱
+
+
+class NaverTransientError(RuntimeError):
+    """재시도 끝에도 못 받은 일시 실패(408·429·5xx·네트워크·비 JSON 응답).
+
+    "자료 없음"(404 등 → ``get_json`` 이 ``None``)과 구분하려고 따로 둔다 — 429 를 자료 없음으로 보면
+    목표가·의견이 NULL 인 행이 영구 저장되고 백필은 종목에 마커를 찍어 다시 안 받는다(감사 M-02).
+    """
 
 
 def get_json(path: str, *, retries: int = 3, timeout: int = 20) -> Any:
-    """GET → JSON. 4xx 는 None(요청이 틀렸다 — 재시도해도 같다), 네트워크 오류는 재시도 뒤 예외.
+    """GET → JSON. 408·429 밖의 4xx 는 None(자료 없음 — 재시도해도 같다), 일시 실패는 재시도 뒤 예외.
 
     Args:
         path: ``BASE`` 뒤에 붙일 경로(쿼리 포함).
-        retries: 5xx·네트워크 오류 시 시도 횟수.
+        retries: 408·429·5xx·네트워크 오류 시 시도 횟수.
         timeout: 요청 하나의 타임아웃(초).
 
     Returns:
-        파싱된 JSON 값. 4xx 면 ``None``.
+        파싱된 JSON 값. 408·429 밖의 4xx 면 ``None``.
 
     Raises:
-        urllib.error.HTTPError: 마지막 시도까지 5xx 일 때.
-        urllib.error.URLError: 마지막 시도까지 네트워크 오류일 때(``TimeoutError``·
-            ``OSError``·``json.JSONDecodeError`` 도 같다).
+        NaverTransientError: 마지막 시도까지 408·429·5xx·네트워크 오류(``TimeoutError``·
+            ``OSError``·``json.JSONDecodeError`` 포함)일 때. 원래 예외는 ``__cause__``.
     """
     req = urllib.request.Request(BASE + path, headers={"User-Agent": UA})
     for attempt in range(retries):
@@ -75,15 +86,31 @@ def get_json(path: str, *, retries: int = 3, timeout: int = 20) -> Any:
             with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — 고정 호스트
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            if 400 <= e.code < 500:
+            if 400 <= e.code < 500 and e.code not in TRANSIENT_STATUS:
                 return None
             if attempt == retries - 1:
-                raise
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+                raise NaverTransientError(f"HTTP {e.code} {path}") from e
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as e:
             if attempt == retries - 1:
-                raise
+                raise NaverTransientError(f"{type(e).__name__} {path}") from e
         time.sleep(2 * (attempt + 1))
     return None
+
+
+def check_transient(transient: int, attempted: int, *, max_ratio: float = MAX_TRANSIENT_RATIO) -> None:
+    """일시 실패 비율이 문턱을 넘으면 비정상 종료 — 건너뛴 것만으로 초록불을 켜지 않는다(CLAUDE.md §5).
+
+    Args:
+        transient: 일시 실패로 건너뛴 건수(종목 또는 리포트 상세).
+        attempted: 시도한 건수(성공 + 일시 실패).
+        max_ratio: 실패로 볼 비율 문턱(초과면 종료).
+
+    Raises:
+        SystemExit: ``transient / attempted > max_ratio`` 일 때.
+    """
+    if attempted and transient / attempted > max_ratio:
+        raise SystemExit(f"❌ 일시 실패 {transient}/{attempted} > {max_ratio:.0%} — 레이트 리밋·원천 장애 의심, "
+                         "건너뛴 것은 다음 실행이 다시 받는다")
 
 
 def _num(s: Any) -> int | None:
@@ -157,6 +184,9 @@ def fetch_trend(code: str, *, since: str = SINCE, get: Callable[[str], Any] = ge
 
     Returns:
         ``TREND_COLUMNS`` 순서의 튜플 리스트.
+
+    Raises:
+        NaverTransientError: 어느 페이지든 일시 실패면 — 부분 이력을 돌려주지 않는다(마커가 굳히므로).
     """
     rows: list[tuple] = []
     bizdate = ""
@@ -206,6 +236,9 @@ def fetch_research(code: str, known: set[int], *, since: str = SINCE,
 
     Returns:
         ``RESEARCH_COLUMNS`` 순서의 새 리포트 행들.
+
+    Raises:
+        NaverTransientError: 목록·상세 중 하나라도 일시 실패면 — 종목 전체를 다음 실행에 다시 받는다.
     """
     out = []
     for page in range(1, max_pages + 1):
@@ -225,8 +258,11 @@ def fetch_research(code: str, known: set[int], *, since: str = SINCE,
 
 
 def fetch_recent_research(known: set[int], since: str, *, get: Callable[[str], Any] = get_json,
-                          sleep: float = 0.2, max_pages: int = 30) -> tuple[list[tuple], int]:
-    """전 종목 목록을 최신부터 ``since`` 까지 넘기며 ``known`` 에 없는 것만 상세를 받는다. (행, 목록 건수).
+                          sleep: float = 0.2, max_pages: int = 30) -> tuple[list[tuple], int, int]:
+    """전 종목 목록을 최신부터 ``since`` 까지 넘기며 ``known`` 에 없는 것만 상세를 받는다.
+
+    상세가 일시 실패(``NaverTransientError``)면 그 리포트는 행을 만들지 않는다 — 저장되지 않아 ``known`` 밖에
+    남으니 다음 실행(창 ``days`` 안)이 다시 받는다. NULL 목표가로 굳히지 않는다(감사 M-02).
 
     Args:
         known: 이미 저장된 ``research_id`` 집합.
@@ -236,9 +272,12 @@ def fetch_recent_research(known: set[int], since: str, *, get: Callable[[str], A
         max_pages: 목록 페이지 상한.
 
     Returns:
-        (새 리포트 행들, 넘긴 목록 항목 수).
+        (새 리포트 행들, 넘긴 목록 항목 수, 상세 일시 실패 건수).
+
+    Raises:
+        NaverTransientError: 목록 페이지가 일시 실패일 때.
     """
-    out, listed = [], 0
+    out, listed, transient = [], 0, 0
     for page in range(1, max_pages + 1):
         items = get(f"/research/company?pageSize=100&page={page}")
         time.sleep(sleep)
@@ -249,12 +288,18 @@ def fetch_recent_research(known: set[int], since: str, *, get: Callable[[str], A
             code = it.get("itemCode") or ""
             if (it.get("writeDate") or "") < since or int(it["researchId"]) in known or not (len(code) == 6 and code.isdigit()):
                 continue
-            detail = get(f"/research/stock/{code}/{it['researchId']}")
-            time.sleep(sleep)
+            try:
+                detail = get(f"/research/stock/{code}/{it['researchId']}")
+            except NaverTransientError as e:
+                transient += 1
+                print(f"  ⚠️ 상세 일시 실패 — 저장하지 않고 다음 실행이 다시 받는다: {e}", flush=True)
+                continue
+            finally:
+                time.sleep(sleep)
             out.append(parse_research(it, detail))
         if len(items) < 100 or min(it.get("writeDate") or "" for it in items) < since:
             break
-    return out, listed
+    return out, listed, transient
 
 
 def run_daily(con: Any, *, days: int = 10, sleep: float = 0.2,
@@ -268,19 +313,21 @@ def run_daily(con: Any, *, days: int = 10, sleep: float = 0.2,
         get: 경로 → JSON 함수(테스트 주입용).
 
     Returns:
-        ``listed``·``new``·``rows`` 건수와 ``since`` 날짜 문자열.
+        ``listed``·``new``·``rows``·``transient`` 건수와 ``since`` 날짜 문자열.
 
     Raises:
-        SystemExit: 전 종목 리포트 목록이 0건일 때.
+        SystemExit: 전 종목 리포트 목록이 0건일 때, 또는 받은 행은 저장한 뒤 상세 일시 실패 비율이
+            ``MAX_TRANSIENT_RATIO`` 를 넘을 때.
     """
     since = (date.today() - timedelta(days=days)).isoformat()
     known = {r[0] for r in fetchall(con, "SELECT research_id FROM naver_research_reports WHERE write_date >= ?",
                                     (since,))}
-    recs, listed = fetch_recent_research(known, since, get=get, sleep=sleep)
+    recs, listed, transient = fetch_recent_research(known, since, get=get, sleep=sleep)
     if listed == 0:
         raise SystemExit("리포트 목록 0건 — 빈 응답을 성공으로 넘기지 않는다(엔드포인트가 바뀌었는지 확인)")
     rows = _upsert(con, "naver_research_reports", RESEARCH_COLUMNS, recs, pk_cols=("research_id",))
-    return {"listed": listed, "new": len(recs), "rows": rows, "since": since}
+    check_transient(transient, len(recs) + transient)
+    return {"listed": listed, "new": len(recs), "rows": rows, "since": since, "transient": transient}
 
 
 def universe(con: Any) -> list[str]:
@@ -298,7 +345,10 @@ def universe(con: Any) -> list[str]:
 
 
 def run(con: Any, kind: str, codes: list[str], *, refetch: bool = False, sleep: float = 0.2) -> dict[str, int]:
-    """종목별 trend 또는 research 백필. 조회한 코드는 마커로 남긴다.
+    """종목별 trend 또는 research 백필. 끝까지 받은 코드만 마커로 남긴다.
+
+    일시 실패(``NaverTransientError``)한 종목은 저장도 마커도 하지 않고 ``transient`` 로 세어 넘어간다 —
+    다음 실행이 다시 받는다(감사 M-02). 비율 판정은 ``main`` 의 ``check_transient``.
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -308,27 +358,31 @@ def run(con: Any, kind: str, codes: list[str], *, refetch: bool = False, sleep: 
         sleep: 요청 사이 대기(초).
 
     Returns:
-        ``codes``·``empty``·``rows``·``skipped`` 건수.
+        ``codes``(완료)·``empty``·``rows``·``skipped``·``transient`` 건수.
     """
     marker = CHECKED_TREND if kind == "trend" else CHECKED_RESEARCH
     done = set() if refetch else checked_codes(con, marker)
     todo = [c for c in codes if c not in done]
     known = {r[0] for r in fetchall(con, "SELECT research_id FROM naver_research_reports")} if kind == "research" else set()
-    stats = {"codes": 0, "empty": 0, "rows": 0, "skipped": len(codes) - len(todo)}
+    stats = {"codes": 0, "empty": 0, "rows": 0, "skipped": len(codes) - len(todo), "transient": 0}
     t0 = time.time()
     today = date.today().isoformat()
     for i, code in enumerate(todo, 1):
-        if kind == "trend":
-            recs = fetch_trend(code, sleep=sleep)
-            stats["rows"] += _upsert(con, "naver_investor_trend", TREND_COLUMNS, recs)
+        try:
+            recs = fetch_trend(code, sleep=sleep) if kind == "trend" else fetch_research(code, known, sleep=sleep)
+        except NaverTransientError as e:
+            stats["transient"] += 1
+            print(f"  ⚠️ {code} 일시 실패 — 마커 없이 다음 실행이 다시 받는다: {e}", flush=True)
         else:
-            recs = fetch_research(code, known, sleep=sleep)
-            stats["rows"] += _upsert(con, "naver_research_reports", RESEARCH_COLUMNS, recs,
-                                     pk_cols=("research_id",))
-            known.update(r[0] for r in recs)
-        stats["codes"] += 1
-        stats["empty"] += not recs
-        mark_checked(con, marker, [code], today)
+            if kind == "trend":
+                stats["rows"] += _upsert(con, "naver_investor_trend", TREND_COLUMNS, recs)
+            else:
+                stats["rows"] += _upsert(con, "naver_research_reports", RESEARCH_COLUMNS, recs,
+                                         pk_cols=("research_id",))
+                known.update(r[0] for r in recs)
+            stats["codes"] += 1
+            stats["empty"] += not recs
+            mark_checked(con, marker, [code], today)
         if i % 50 == 0 or i == len(todo):
             el = time.time() - t0
             eta = el / i * (len(todo) - i) / 60
@@ -340,7 +394,8 @@ def main() -> None:
     """CLI 진입점 — ``trend``·``research``·``research-daily`` 중 하나를 돌린다.
 
     Raises:
-        SystemExit: 대상이 있는데 0행이 쌓였을 때(빈 응답을 성공으로 넘기지 않는다).
+        SystemExit: 대상이 있는데 0행이 쌓였을 때(빈 응답을 성공으로 넘기지 않는다), 또는 일시 실패
+            비율이 ``MAX_TRANSIENT_RATIO`` 를 넘을 때.
     """
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("kind", choices=["trend", "research", "research-daily"])
@@ -357,6 +412,7 @@ def main() -> None:
     codes = [c for c in a.codes.split(",") if c] or universe(con)
     stats = run(con, a.kind, codes, refetch=a.refetch, sleep=a.sleep)
     print(f"✅ 완료: {stats}")
+    check_transient(stats["transient"], stats["codes"] + stats["transient"])
     if stats["codes"] and stats["rows"] == 0:
         raise SystemExit("0행 — 빈 응답을 성공으로 넘기지 않는다(엔드포인트가 바뀌었는지 확인)")
 

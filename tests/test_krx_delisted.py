@@ -42,3 +42,33 @@ def test_upsert_delisted_stocks_round_trips_with_and_without_last_trade_date():
     assert rows[1]["code"] == "999999"
     assert rows[1]["last_trade_date"] is None
     con.close()
+
+
+def test_main_exits_nonzero_on_empty_list_and_writes_nothing(tmp_path, monkeypatch):
+    """목록 0건(로그인 벽·형식 변경)은 exit 0 이 아니다 — 감사 M-04, CLAUDE.md §5."""
+    import pytest
+
+    from collectors import krx_delisted
+
+    db = tmp_path / "t.db"
+    monkeypatch.setattr(krx_delisted, "fetch_delisted_list", lambda: [])
+    monkeypatch.setattr("sys.argv", ["krx_delisted", "--db", str(db)])
+    with pytest.raises(SystemExit) as exc:
+        krx_delisted.main()
+    assert exc.value.code not in (0, None)
+    con = storage.connect(db)
+    assert con.execute("SELECT COUNT(*) FROM delisted_stocks").fetchone()[0] == 0
+    con.close()
+
+
+def test_main_upserts_list_with_last_trade_date(tmp_path, monkeypatch):
+    from collectors import krx_delisted
+
+    db = tmp_path / "t.db"
+    monkeypatch.setattr(krx_delisted, "fetch_delisted_list", lambda: [("037730", "3R", "코스닥")])
+    monkeypatch.setattr("sys.argv", ["krx_delisted", "--db", str(db)])
+    assert krx_delisted.main() == 0
+    con = storage.connect(db)
+    row = con.execute("SELECT code, last_trade_date FROM delisted_stocks").fetchone()
+    assert row["code"] == "037730" and row["last_trade_date"] is None
+    con.close()

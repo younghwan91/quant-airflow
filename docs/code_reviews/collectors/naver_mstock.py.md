@@ -38,7 +38,7 @@
 | `fetch_trend` | `(code, *, since=SINCE, get=get_json, sleep=0.2, max_calls=120) -> list[tuple]` |
 | `parse_research` | `(item, detail \| None) -> tuple` |
 | `fetch_research` | `(code, known, *, since=SINCE, get=get_json, sleep=0.2, max_pages=50) -> list[tuple]` |
-| `fetch_recent_research` | `(known, since, *, get=get_json, sleep=0.2, max_pages=30) -> (list[tuple], int)` |
+| `fetch_recent_research` | `(known, since, *, get=get_json, sleep=0.2, max_pages=30) -> (list[tuple], int, int)` — 셋째는 상세 일시 실패 건수 |
 | `run_daily` | `(con, *, days=10, sleep=0.2, get=get_json) -> dict` |
 | `universe` | `(con) -> list[str]` |
 | `run` | `(con, kind, codes, *, refetch=False, sleep=0.2) -> dict` |
@@ -65,7 +65,7 @@
 ### research-daily
 1. `since = date.today() - days`(UTC 날짜), `known` = `write_date >= since` 인 `research_id`.
 2. `GET /api/research/company?pageSize=100&page=N`(최대 30쪽) — 최신순 전 종목 목록. `itemCode` 6자리 숫자·`writeDate >= since`·미지(known 아님)만 상세 조회.
-3. 목록 총건수 `listed == 0` 이면 `SystemExit`(원천 장애). 아니면 upsert 후 `{"listed","new","rows","since"}`.
+3. 목록 총건수 `listed == 0` 이면 `SystemExit`(원천 장애). 아니면 upsert 후 `{"listed","new","rows","since","transient"}` — 상세 일시 실패 비율 > 20% 면 저장 뒤 `SystemExit`.
 
 ### 출력
 - `trend`/`research`: 50종목마다 `[i/N] {stats} 경과 ETA 시각`, 끝에 `✅ 완료: {stats}`, `codes > 0 and rows == 0` 이면 `SystemExit`(exit 1).
@@ -74,8 +74,8 @@
 ## 4. 함수별 상세
 
 ### `get_json(path, *, retries, timeout)`
-- **4xx 는 즉시 None**(재시도 안 함 — "요청이 틀렸다"). 5xx·`URLError`·타임아웃·`OSError`·`JSONDecodeError` 는 2·4초 백오프 재시도 후 예외.
-- 엣지: 429(레이트 리밋)·408 도 4xx 라 None → 호출부가 "자료 없음" 으로 해석(§6 M-02).
+- **408·429 밖의 4xx 는 즉시 None**(재시도 안 함 — "요청이 틀렸다"). 5xx·`URLError`·타임아웃·`OSError`·`JSONDecodeError` 는 2·4초 백오프 재시도 후 예외.
+- 408·429 는 5xx 와 같이 재시도하고, 마지막 시도까지 일시 실패면 `NaverTransientError`(원래 예외는 `__cause__`). 그 밖의 4xx 만 None(자료 없음)(§6 M-02, 이슈 #57).
 
 ### `_num(s)` / `_pct(s)`
 - `_num`: NULL ≠ 0 을 지킨다(`'-'` → None). `_pct`: `str(s or "")` 라 숫자 `0` 이 `""` 가 되어 **None** 이 된다(보유율 0% 가 모름으로 바뀜, §6).
@@ -119,8 +119,8 @@
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Medium | 429 를 "자료 없음" 으로 보고 영구 저장 — 상세가 429 면 목표가·의견 NULL 행이 저장되고 다음 실행은 `known` 이라 다시 안 받는다. 백필은 `mark_checked` 로 종목을 영구 스킵 | `get_json` 의 `if 400 <= e.code < 500: return None`; `fetch_research`·`fetch_recent_research` 가 `detail` None 이어도 `parse_research` | **AUDIT M-02**, 18285dc 미수정. 수정안: 408·429 는 재시도, `detail is None` 이면 행을 만들지 않음 |
-| Medium | 같은 원인으로 `trend` 백필이 **부분 이력**으로 굳는다 — 중간 페이지가 4xx(429)면 `fetch_trend` 가 그때까지만 반환하고 `run` 이 종목에 마커를 찍는다 | `fetch_trend` 의 `if not items: break`, `run` 의 무조건 `mark_checked` | **신규**(M-02 의 trend 쪽 결과). M-02 수정(429 재시도)으로 대부분 막히지만, 마커는 "끝까지 받았다"(oldest ≤ since 또는 짧은 페이지)일 때만 찍는 게 맞다 |
+| Medium | 429 를 "자료 없음" 으로 보고 영구 저장 — 상세가 429 면 목표가·의견 NULL 행이 저장되고 다음 실행은 `known` 이라 다시 안 받는다. 백필은 `mark_checked` 로 종목을 영구 스킵 | `get_json` 의 `if 400 <= e.code < 500: return None`; `fetch_research`·`fetch_recent_research` 가 `detail` None 이어도 `parse_research` | **AUDIT M-02 수정**(이슈 #57): 408·429·5xx·네트워크는 재시도 뒤 `NaverTransientError` — research-daily 는 그 상세를 저장하지 않고(다음 실행이 다시 받음), 백필은 그 종목을 마커 없이 건너뛴다. 일시 실패 비율 > 20% 면 exit 1(`check_transient`). 진짜 404 는 여전히 None |
+| Medium | 같은 원인으로 `trend` 백필이 **부분 이력**으로 굳는다 — 중간 페이지가 4xx(429)면 `fetch_trend` 가 그때까지만 반환하고 `run` 이 종목에 마커를 찍는다 | `fetch_trend` 의 `if not items: break`, `run` 의 무조건 `mark_checked` | **신규**(M-02 의 trend 쪽 결과). 일시 실패 쪽은 이슈 #57 로 수정(`fetch_trend` 가 예외를 올려 마커가 안 찍힌다). 404 로 중간에 끊긴 경우는 여전히 마커가 찍힌다 |
 | Low | `_pct` 가 숫자 `0`(또는 `0.0`)을 None 으로 바꾼다 — 외국인 보유율 0% 가 "모름" 이 된다 | `str(s or "")` — `s` 가 falsy 숫자면 `""` | **신규**. 원천이 문자열(`"0.00%"`)로 주면 영향 없음 — 운영 확인 남음: `SELECT count(*) FROM naver_investor_trend WHERE foreign_hold_ratio IS NULL` 중 개인 등 다른 값은 있는 행. 같은 결함이 `storage.to_float_or_none` 에도 있다(AUDIT L-03) |
 | Low | 백필 `research` 를 `--codes` 로 돌렸는데 새 리포트가 하나도 없으면 `rows == 0` 이라 `SystemExit` — 정상 상황을 장애로 보고 | `main` 의 `if stats["codes"] and stats["rows"] == 0` | 신규(오경보). research 모드는 `listed`(목록 건수) 기준으로 가드해야 한다 |
 | Low | `parse_research` 의 `int(item["researchId"])` 가 키 누락 시 `KeyError` 로 전체 실행 중단 | `parse_research` | 신규. 원천 형식 변경 시 시끄럽게 죽는 쪽이라 §5 관점에선 허용 |

@@ -67,14 +67,14 @@
 - **멱등**: `code` 자연키 upsert. 재실행해도 같은 결과(단 `last_trade_date` 는 `daily_bars` 최신 상태를 따라 바뀐다).
 - **NULL ≠ 0**: 시세가 없는 코드의 `last_trade_date` 는 NULL. 문자열 `'None'` 이 아니라 파이썬 `None` 을 넘긴다.
 - **point-in-time**: 이 표는 "오늘 기준 폐지 목록" 스냅숏이다. 폐지일은 근사(마지막 거래일)이고 `knowledge_date` 개념이 없다.
-- **빈 응답(§5)**: 가드 없음 — 0건이어도 exit 0(§6).
+- **빈 응답(§5)**: 목록 0건이면 `SystemExit`(이슈 #57).
 - `backfill_markers`: 쓰지 않는다(뒤 태스크들이 씀).
 
 ## 6. 발견 사항
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Medium | 빈 원천 응답을 성공으로 처리 — `fetch_delisted_list()` 가 `[]` 여도 `DONE rows=0`, exit 0 | `main` 에 `if not delisted` 가드 없음, `parse_delisted_finder` 가 빈 `block1` 을 `[]` 로 | **AUDIT M-04**, 18285dc 미수정. 수정안: `if not delisted: raise SystemExit(...)` |
+| Medium | 빈 원천 응답을 성공으로 처리 — `fetch_delisted_list()` 가 `[]` 여도 `DONE rows=0`, exit 0 | `main` 에 `if not delisted` 가드 없음, `parse_delisted_finder` 가 빈 `block1` 을 `[]` 로 | **AUDIT M-04 수정**(이슈 #57): 0건이면 DB 에 쓰지 않고 `SystemExit`(exit 1) |
 | Low | 코드 재사용·시장 이전 시 `last_trade_date` 가 **지금 상장 회사**의 최신 거래일이 된다 | `last_dates` 가 코드 단위 `MAX(date)` — 폐지 회사와 같은 코드를 쓰는 현 상장 종목의 키움 행이 섞인다. `delisted_history` 머리말: KIND 2006~2016 588건 중 35건이 지금 상장(시장 이전·재상장·코드 재사용) | **신규**. 운영 확인 남음: `SELECT d.code FROM delisted_stocks d JOIN stocks s USING(code)` 건수. 영향: 그런 코드는 `naver_delisted_bars` 의 `last_trade_date >= 2016-09-09` 필터를 통과하고, 소비자가 "오늘 기준 폐지" 로 유니버스에서 빼면 상장 종목이 빠진다 |
 | Low | `MAX(date) ... GROUP BY code` 가 매주 `daily_bars` 하이퍼테이블 전체(압축 청크 포함)를 훑는다 | `main` 의 집계 쿼리 | 신규(성능). 주 1회라 허용 범위. `statement_timeout` 없음 — 운영 메모의 임시 조회 사고와 같은 부류는 아니다(정기 태스크) |
 | Info | 6자리 숫자 검증이 적재 단계에 없어 채권·ELW 코드가 같은 표에 섞인다 | `parse_delisted_finder` | 의도된 설계(소비자가 필터). 문서화만 |

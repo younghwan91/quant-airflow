@@ -86,8 +86,8 @@ def test_fetch_recent_research_pages_until_since_and_skips_known():
             return pages.get(int(path.split("page=")[1]))
         return {"researchContent": {"goalPrice": "1"}}
 
-    recs, listed = nm.fetch_recent_research({9}, "2026-10-02", get=get, sleep=0)
-    assert listed == 200 and sum(c.startswith("/research/company") for c in calls) == 2
+    recs, listed, transient = nm.fetch_recent_research({9}, "2026-10-02", get=get, sleep=0)
+    assert listed == 200 and transient == 0 and sum(c.startswith("/research/company") for c in calls) == 2
     ids = {r[0] for r in recs}
     assert 9 not in ids and 8 in ids and 7 in ids and 6 not in ids and 5 not in ids and len(ids) == 100
 
@@ -104,3 +104,94 @@ def test_run_daily_raises_on_empty_list_and_upserts(tmp_path):
 
     assert nm.run_daily(con, sleep=0, get=get)["rows"] == 1
     assert nm.run_daily(con, sleep=0, get=get)["new"] == 0          # 이미 있는 id 는 상세를 다시 받지 않는다
+
+
+# ── 감사 M-02: 408·429·5xx 는 "자료 없음" 이 아니라 일시 실패 ─────────────────────────────
+
+def _http_error(code):
+    import urllib.error
+    return urllib.error.HTTPError("https://m.stock.naver.com/api/x", code, "err", {}, None)
+
+
+def test_get_json_retries_429_and_5xx_then_raises_transient_but_404_is_none(monkeypatch):
+    import pytest
+    calls = []
+    monkeypatch.setattr(nm.time, "sleep", lambda s: None)
+    for code in (408, 429, 503):
+        calls.clear()
+
+        def urlopen(req, timeout, code=code):
+            calls.append(code)
+            raise _http_error(code)
+
+        monkeypatch.setattr(nm.urllib.request, "urlopen", urlopen)
+        with pytest.raises(nm.NaverTransientError):
+            nm.get_json("/x", retries=3)
+        assert len(calls) == 3                                  # 재시도했다
+    calls.clear()
+
+    def not_found(req, timeout):
+        calls.append(404)
+        raise _http_error(404)
+
+    monkeypatch.setattr(nm.urllib.request, "urlopen", not_found)
+    assert nm.get_json("/x", retries=3) is None and calls == [404]   # 진짜 자료 없음은 그대로 None, 재시도 없음
+
+
+def _transient_for(*ids):
+    def get(path):
+        if path.startswith("/research/company"):
+            return [_company(i, __import__("datetime").date.today().isoformat()) for i in (1, 2, 3, 4, 5)]
+        rid = int(path.rsplit("/", 1)[1])
+        if rid in ids:
+            raise nm.NaverTransientError(f"HTTP 429 {path}")
+        return {"researchContent": {"opinion": "매수", "goalPrice": "100"}}
+    return get
+
+
+def test_fetch_recent_research_skips_transient_detail_instead_of_storing_null():
+    recs, listed, transient = nm.fetch_recent_research(set(), "2000-01-01", get=_transient_for(2), sleep=0)
+    assert listed == 5 and transient == 1
+    assert {r[0] for r in recs} == {1, 3, 4, 5}                 # NULL 목표가 행을 만들지 않는다
+    assert all(r[nm.RESEARCH_COLUMNS.index("goal_price")] == 100 for r in recs)
+
+
+def test_run_daily_retries_transient_next_run_and_fails_on_high_ratio(tmp_path):
+    import pytest
+    con = connect(tmp_path / "t.db")
+    out = nm.run_daily(con, sleep=0, get=_transient_for(2))     # 1/5 = 20% — 문턱(초과) 안
+    assert out["transient"] == 1 and out["rows"] == 4
+    out = nm.run_daily(con, sleep=0, get=_transient_for())      # 다음 실행이 2 만 다시 받는다
+    assert out["new"] == 1 and out["transient"] == 0
+    assert con.execute("SELECT goal_price FROM naver_research_reports WHERE research_id=2").fetchone()[0] == 100
+
+    con2 = connect(tmp_path / "t2.db")
+    with pytest.raises(SystemExit):
+        nm.run_daily(con2, sleep=0, get=_transient_for(1, 2))   # 2/5 > 20% → 비정상 종료
+    assert con2.execute("SELECT COUNT(*) FROM naver_research_reports").fetchone()[0] == 3   # 받은 것은 저장
+
+
+def test_run_does_not_mark_transient_codes(tmp_path, monkeypatch):
+    con = connect(tmp_path / "t.db")
+
+    def flaky(code, sleep):
+        if code == "000660":
+            raise nm.NaverTransientError("HTTP 429")
+        return nm.parse_trend([_item("20200102")], code)
+
+    monkeypatch.setattr(nm, "fetch_trend", flaky)
+    stats = nm.run(con, "trend", ["005930", "000660"], sleep=0)
+    assert stats["codes"] == 1 and stats["transient"] == 1
+    monkeypatch.setattr(nm, "fetch_trend", lambda code, sleep: nm.parse_trend([_item("20200102")], code))
+    stats = nm.run(con, "trend", ["005930", "000660"], sleep=0)
+    assert stats["skipped"] == 1 and stats["codes"] == 1       # 000660 은 마커가 없어 다시 받는다
+
+
+def test_check_transient_ratio():
+    import pytest
+    nm.check_transient(0, 0)
+    nm.check_transient(1, 5)                                    # 20% 는 문턱 이하
+    with pytest.raises(SystemExit):
+        nm.check_transient(2, 5)
+    with pytest.raises(SystemExit):
+        nm.check_transient(3, 3)                                # 전부 일시 실패

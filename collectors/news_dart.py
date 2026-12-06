@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from krx_news_client import DartQuotaExceededError, DartScraper
 from krx_news_client.models.schemas import Disclosure
@@ -94,25 +96,44 @@ async def collect(con: Any) -> dict[str, int]:
         con: ``storage.connect()`` 연결.
 
     Returns:
-        ``fetched``(받은 건수)·``disclosures``(upsert 행 수). 키가 없으면 둘 다 0.
+        ``fetched``(받은 건수)·``disclosures``(upsert 행 수).
 
     Raises:
+        RuntimeError: DART 키가 하나도 없을 때 — 0건 성공으로 넘기지 않는다(감사 M-04, CLAUDE.md §5).
         DartQuotaExceededError: 모든 키가 일한도일 때.
     """
     keys = collect_keys()
     if not keys:
-        return {"fetched": 0, "disclosures": 0}
+        raise RuntimeError("DART_API_KEY 없음 — 공시를 받지 못했다(0건 성공으로 넘기지 않는다)")
 
     disclosures = await _scrape_with_rotation(keys)
     rows = upsert_disclosures(con, [_disclosure_record(d) for d in disclosures])
     return {"fetched": len(disclosures), "disclosures": rows}
 
 
+def warn_if_weekday_empty(stats: dict[str, int], today: date) -> bool:
+    """평일인데 공시 0건이면 경고 줄만 찍는다 — 공휴일이 있어 실패로 올리지는 않는다(감사 M-04).
+
+    창이 전일~당일이라 평일 0건은 드물다. 연휴가 아닌데 이 줄이 이어지면 원천·라이브러리를 본다.
+
+    Args:
+        stats: ``collect`` 결과.
+        today: 판정 날짜(테스트 주입용).
+
+    Returns:
+        경고를 찍었으면 ``True``.
+    """
+    if stats["fetched"] == 0 and today.weekday() < 5:
+        print(f"⚠️ 평일({today.isoformat()})인데 DART 공시 0건 — 공휴일이 아니면 원천 장애 의심", flush=True)
+        return True
+    return False
+
+
 def main() -> int:
     """CLI 진입점 — DART 공시를 한 번 수집한다.
 
     Returns:
-        프로세스 종료 코드(성공 시 0).
+        프로세스 종료 코드(성공 시 0 — 평일 0건도 경고만 찍고 0).
     """
     parser = argparse.ArgumentParser(description="DART 공시 TimescaleDB 수집기")
     parser.add_argument("--db", default=None, help="DSN (postgresql://... 또는 sqlite 경로)")
@@ -122,6 +143,7 @@ def main() -> int:
     stats = asyncio.run(collect(con))
     con.close()
     print(f"✅ DART 공시: fetched={stats['fetched']} disclosures={stats['disclosures']}")
+    warn_if_weekday_empty(stats, datetime.now(ZoneInfo("Asia/Seoul")).date())  # 컨테이너 시계는 UTC(감사 C-01)
     return 0
 
 
