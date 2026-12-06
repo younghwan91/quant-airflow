@@ -374,6 +374,7 @@ async def collect_all_financials_batched(
     today: str | None = None,
     knowledge_date: str = "today",
     failures: list[tuple[str, str]] | None = None,
+    filed_dates: dict[tuple[str, str], str] | None = None,
 ) -> "list[tuple[str, str, str, str, float | None, float | None, float | None, float | None, float | None, float | None]]":
     """Collect every (code, period) via ``fnlttMultiAcnt`` batches of ``batch_size``.
 
@@ -408,6 +409,12 @@ async def collect_all_financials_batched(
             백테스트에서 **통째로 안 보인다**. migration 001 이 기존 행을
             ``knowledge_date = avail_date`` 로 채운 것과 같은 규약이다.
 
+            ``avail`` 은 법정 마감 근사라 마감 뒤에 낸 실적엔 너무 이르다(226340 2026Q2:
+            avail 08-14, 실제 접수 10-07). 그래서 ``filed_dates`` 에 정기보고서 접수일이
+            있으면 ``max(avail, 접수일)`` 을 찍는다(AUDIT M-01).
+        filed_dates: ``{(code, "YYYYQn"): "YYYYMMDD"}`` — ``earnings_disclosures`` periodic
+            접수일(:func:`_filed_dates`). ``knowledge_date="avail"`` 일 때만 쓴다. 없는 (종목, 분기)는 ``avail``.
+
     Returns:
         Rows ready for :func:`.storage.upsert_earnings` — one per (code, period)
         with at least one non-``None`` figure (:func:`_has_figures`),
@@ -415,6 +422,7 @@ async def collect_all_financials_batched(
     """
     today = today or datetime.now().strftime("%Y%m%d")
     done_periods = (done_periods or set()) - (refetch or set())
+    filed_dates = filed_dates or {}
     stock_codes = list(corp_map.keys())
     ki = [0]
     rows: list[tuple] = []
@@ -435,7 +443,11 @@ async def collect_all_financials_batched(
                 ni, nip, rev, revp, oi, oip = result[sc]
                 if not _has_figures(result[sc]):
                     continue
-                kd = avail if knowledge_date == "avail" else today
+                if knowledge_date == "avail":
+                    filed = filed_dates.get((sc, period))
+                    kd = max(avail, filed) if filed else avail   # 늦게 낸 실적은 접수일(M-01)
+                else:
+                    kd = today
                 rows.append((sc, period, avail, kd, ni, nip, rev, revp, oi, oip))
             await asyncio.sleep(sleep)
         print(f"[{period}] 누적 rows={len(rows)}", flush=True)
@@ -517,6 +529,26 @@ def _known_bad(con: Any, periods: list[tuple[int, int]]) -> set[tuple[str, str]]
             except Exception:  # noqa: BLE001 — 그 마이그레이션 전 DB
                 con.rollback()
     return bad
+
+
+def _filed_dates(con: Any, periods: list[tuple[int, int]]) -> dict[tuple[str, str], str]:
+    """``earnings_disclosures`` periodic(사업·반기·분기보고서) 원본 접수일 — ``--knowledge-date avail`` 의 하한.
+
+    같은 (code, period, kind) 는 가장 이른 원본 한 행이다(``storage.insert_earnings_disclosures``).
+    ``rcept_dt`` 는 Postgres ``DATE``·sqlite ``"YYYY-MM-DD"`` 문자열 — 둘 다 ``"YYYYMMDD"`` 로 맞춘다
+    (``avail`` 과 문자열로 ``max`` 를 잡는다). 자리표시자 없이 읽고 분기는 파이썬에서 거른다(양 백엔드 공용).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        periods: 이번 실행의 ``(year, quarter)`` 목록 — 이 밖의 행은 무시한다.
+
+    Returns:
+        ``{(code, "YYYYQn"): "YYYYMMDD"}``.
+    """
+    from .storage import fetchall
+    wanted = {f"{y}Q{q}" for y, q in periods}
+    rows = fetchall(con, "SELECT code, period, rcept_dt FROM earnings_disclosures WHERE kind = 'periodic'")
+    return {(c, p): str(dt).replace("-", "")[:8] for c, p, dt in rows if p in wanted}
 
 
 def _recent_quarters(n: int, today: datetime | None = None) -> list[tuple[int, int]]:
@@ -615,6 +647,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         # earnings`로 테이블 전체를 pandas로 끌어와 파이썬에서 중복을 버렸는데,
         # 키가 (code, period, knowledge_date)라 정정공시 버전까지 전부 딸려온다.
         done_periods: set[tuple[str, str]] = set()
+        filed_dates: dict[tuple[str, str], str] = {}
         if args.db_table and periods:
             ph, ph_params = _period_placeholders(periods)
             existing = pd.read_sql_query(
@@ -622,6 +655,10 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
                 con, params=ph_params)
             done_periods = set(zip(existing["code"], existing["period"]))
             done_periods |= _known_bad(con, periods)   # 단위 오류로 뺀 분기는 다시 받지 않는다(023·025)
+            if args.knowledge_date == "avail":
+                # 늦게 낸 실적에 법정 마감일(avail)을 찍지 않도록 실제 접수일을 하한으로(M-01)
+                filed_dates = _filed_dates(con, periods)
+                print(f"정기보고서 접수일 {len(filed_dates)}건 (earnings_disclosures periodic)", flush=True)
         else:
             con.close()
 
@@ -651,7 +688,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             rows = await collect_all_financials_batched(
                 scrapers, keys, corp_universe, periods, sleep=args.sleep,
                 done_periods=done_periods, today=today,
-                knowledge_date=args.knowledge_date, failures=failures)
+                knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates)
             from .storage import upsert_earnings
             # rows=받아온 행, written=실제로 쓴 행(값이 같은 재조회분은 upsert 가 건너뜀)
             written = upsert_earnings(con, rows)
