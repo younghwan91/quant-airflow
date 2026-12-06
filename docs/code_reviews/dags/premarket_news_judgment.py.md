@@ -8,8 +8,7 @@
   (자연키 upsert 라 반복 안전). 판정은 `news_judgments` 의 upsert 키 덕에 `daily_news` 와 중복되지 않는다(docstring).
 - 스케줄: `"45 8 * * 1-5"` — 평일 08:45 KST.
 - 켜짐. 쓰는 테이블: `news_articles`·`news_article_tickers`, `disclosures`, `news_judgments`·`news_judge_batches`.
-- **현재 상태: 판정이 돌지 않는다.** 토스 차단(2026-10-30~)으로 `collect_toss_news` 가 매일 최종 실패하고, `judge_news` 의 trigger_rule 이 기본
-  `all_success` 라 매일 `upstream_failed` 다(신규 N-01).
+- **상태(#53 해결)**: 토스 차단(2026-10-30~)으로 `collect_toss_news` 는 매일 최종 실패하지만 `judge_news` 가 `all_done` 이라 DART 공시·남은 기사 판정은 돈다(런은 빨갛게 남는다).
 
 ## 2. 구조
 
@@ -26,7 +25,7 @@
 |---|---|---|
 | `collect_toss_news` | `DEFAULT_TASK_KW`(retries=1, 10분) | 시작 |
 | `collect_dart_disclosures` | `DEFAULT_TASK_KW` | 시작(병렬) |
-| `judge_news` | `DEFAULT_TASK_KW` — **trigger_rule 기본 `all_success`** | `[collect_toss_news, collect_dart_disclosures] >>` |
+| `judge_news` | `{**DEFAULT_TASK_KW, "trigger_rule": "all_done"}` | `[collect_toss_news, collect_dart_disclosures] >>` |
 
 ## 3. 데이터 흐름 명세
 
@@ -65,7 +64,7 @@ python -m collectors.news_judge --db <timescale_dsn()>                  # claude
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| 신규 N-01 | High | `judge_news` 가 기본 `all_success` — 토스 차단(10-30~) 이후 평일마다 `upstream_failed`, 장전 판정이 한 건도 안 만들어진다. 밤사이 DART 공시 판정은 10:05 `daily_news` 에야 생겨 "09:00 전" 목적이 통째로 빠졌다. `daily_news` 처럼 `@task(**{**DEFAULT_TASK_KW, "trigger_rule": "all_done"})` 로 맞추고, 두 DAG 의 `judge_news` trigger_rule 을 AST 테스트로 고정한다 | `judge_news` 데코레이터, `daily_news.judge_news` 비교 |
+| 신규 N-01 | High — **해결(#53)**: `all_done` 으로 맞추고 `tests/test_dag_trigger_rules.py` 로 고정 | `judge_news` 가 기본 `all_success` — 토스 차단(10-30~) 이후 평일마다 `upstream_failed`, 장전 판정이 한 건도 안 만들어진다. 밤사이 DART 공시 판정은 10:05 `daily_news` 에야 생겨 "09:00 전" 목적이 통째로 빠졌다. `daily_news` 처럼 `@task(**{**DEFAULT_TASK_KW, "trigger_rule": "all_done"})` 로 맞추고, 두 DAG 의 `judge_news` trigger_rule 을 AST 테스트로 고정한다 | `judge_news` 데코레이터, `daily_news.judge_news` 비교 |
 | C-01 | Critical | `knowledge_date` 가 UTC 날짜로 하루 이르다. N-01 을 고치면 이 결함이 다시 매일 행을 만든다 — **C-01 을 먼저(또는 함께) 고쳐야 한다**(`--today` 를 KST 로 넘기거나 수집기에서 `ZoneInfo("Asia/Seoul")`) | `collectors.news_judge`, 이 DAG 의 `judge_news` 명령 |
 | M-04 | Medium | DART 0건 성공 | `news_dart` |
 | M-03 | Medium | argv 에 DSN | 세 태스크 |
@@ -79,4 +78,4 @@ N-01·C-01 상호작용: 지금은 N-01 덕에(!) C-01 의 어긋난 행이 이 
 
 - CI "DAG 파싱": 문법만 — trigger_rule 누락 같은 의미 차이는 못 잡는다.
 - `tests/test_news_toss.py`·`test_news_dart.py`·`test_news_judge.py`: 수집기·판정기 단위.
-- 공백: 이 DAG 를 보는 테스트가 없다. `judge_news` 의 trigger_rule, `--today` 전달 여부를 AST 로 고정하는 테스트가 N-01·C-01 재발을 막는다.
+- `tests/test_dag_trigger_rules.py`: 두 DAG 의 `judge_news` trigger_rule(`all_done`)을 AST 로 고정(N-01).
