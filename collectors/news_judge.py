@@ -39,6 +39,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Protocol
 from zoneinfo import ZoneInfo
 
+from .schemas import NewsItem, NewsJudgeStats, PriorJudgment
+from .settings import LIMITS, AnthropicSettings
 from .storage import execute, fetchall, upsert_news_judgments
 
 EVENT_TYPES: tuple[str, ...] = (
@@ -53,13 +55,13 @@ PROMPT_VERSION = "v2"
 #: 넘기지 않으므로 이 값이 운영 모델이다.
 MODEL_ID = "claude-haiku-5-5"
 
-MAX_TOKENS = 512
+MAX_TOKENS = LIMITS.news_judge.max_tokens  # 512
 
 #: 배치 하나를 기다리는 최대 시간. Batch API 는 24시간 안을 약속할 뿐이지만 수백 건은 보통
 #: 수 분이다(실측 전 값). 60분이면 08:45 → 09:45, 10:05 → 11:05 로 다음 실행과 안 겹친다.
 #: 못 기다린 배치는 원장에 남고 다음 실행(08:45/10:05/16:05)이 먼저 수거한다.
-POLL_TIMEOUT_S = 60 * 60
-POLL_INTERVAL_S = 30
+POLL_TIMEOUT_S = LIMITS.news_judge.poll_timeout_s  # 60 * 60
+POLL_INTERVAL_S = LIMITS.news_judge.poll_interval_s  # 30
 
 #: 수거 때 합산해 찍는 실제 과금 usage — 캐시가 걸렸는지(cache_read)를 여기서 본다.
 USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
@@ -67,13 +69,13 @@ USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input
 #: 최근 며칠 내 같은 (ticker, event_type) 판단이 있으면 재탕 후보로 본다.
 #: 이벤트 유형별로 다를 수 있다는 걸 알지만(유상증자는 실적보다 오래
 #: 유효) v1은 단일값으로 시작 — 실측 후 유형별로 나눌지 결정한다.
-STALE_LOOKBACK_DAYS = 7
+STALE_LOOKBACK_DAYS = LIMITS.news_judge.stale_lookback_days  # 7
 
 #: v1은 새로 들어오는 항목만 판단한다(스펙 "백필 범위" — 과거분을 오늘
 #: 날짜로 판단하면 knowledge_date에 lookahead가 섞인다, CLAUDE.md §3).
 #: 그렇다고 정확히 "오늘"만 보면 직전 실행이 놓친 항목(수집 지연·재시작)을
 #: 영영 못 줍는다 — 며칠치 여유만 둔다(전체 이력 대비 무시할 만한 폭).
-PENDING_LOOKBACK_DAYS = 3
+PENDING_LOOKBACK_DAYS = LIMITS.news_judge.pending_lookback_days  # 3
 
 #: knowledge_date·창 계산의 기준 시계. Airflow 컨테이너에는 TZ 가 없어 naive `datetime.now()` 는
 #: UTC 다 — 08:45 KST 장전 실행의 UTC 날짜는 **전날**이라 knowledge_date 가 하루 일러지는
@@ -148,7 +150,7 @@ SYSTEM_PROMPT = "\n".join([
 ])
 
 
-def build_prompt(item: dict, prior_context: list[dict]) -> str:
+def build_prompt(item: NewsItem, prior_context: list[PriorJudgment]) -> str:
     """LLM에 넘길 user 메시지(건마다 다른 부분만). item={ticker,title,content,published_at}.
 
     고정 지시문은 :data:`SYSTEM_PROMPT` 에 있다.
@@ -272,7 +274,7 @@ def parse_judgment(llm_response: str) -> Judgment | None:
     )
 
 
-def _pending_items(con: Any, since: str) -> list[tuple[str, str, dict]]:
+def _pending_items(con: Any, since: str) -> list[tuple[str, str, NewsItem]]:
     """(source_type, source_id, item-dict) — 아직 현재 PROMPT_VERSION 판단이 없는 것만.
 
     ``since``는 ISO 날짜(``YYYY-MM-DD``, ``published_at``이 저장된
@@ -302,7 +304,7 @@ def _pending_items(con: Any, since: str) -> list[tuple[str, str, dict]]:
     Returns:
         ``(source_type, source_id, item)`` 목록 — 공시가 먼저, 뉴스가 뒤.
     """
-    out: list[tuple[str, str, dict]] = []
+    out: list[tuple[str, str, NewsItem]] = []
     rows = fetchall(con,
         "SELECT d.id, d.ticker, d.title, d.company, d.published_at FROM disclosures d "
         "WHERE d.ticker IS NOT NULL AND d.published_at >= ? AND NOT EXISTS ("
@@ -333,7 +335,7 @@ def _pending_items(con: Any, since: str) -> list[tuple[str, str, dict]]:
     return out
 
 
-def _prior_context(con: Any, ticker: str, cutoff: str) -> list[dict]:
+def _prior_context(con: Any, ticker: str, cutoff: str) -> list[PriorJudgment]:
     """``cutoff``(YYYYMMDD) 이후 같은 ticker의 판단 이력(재탕 판별용 컨텍스트).
 
     날짜 하한을 SQL 함수(sqlite ``date()``) 대신 **파이썬에서 미리 계산해
@@ -525,7 +527,7 @@ def _open_batches(con: Any) -> list[tuple[str, str, str, list]]:
             for b, m, v, items in rows]
 
 
-def _collect_ended(con: Any, api: BatchAPI, today: str, stats: dict[str, int]) -> None:
+def _collect_ended(con: Any, api: BatchAPI, today: str, stats: NewsJudgeStats) -> None:
     """끝난 배치의 결과를 news_judgments 에 쓰고 원장에 수거 시각을 찍는다.
 
     쓰고 나서 찍는다 — 그 사이에 죽으면 다음 실행이 같은 배치를 다시 수거하는데,
@@ -571,7 +573,7 @@ def collect(
     con: Any, api: BatchAPI, *, model_id: str, today: str | None = None,
     poll_timeout_s: float = POLL_TIMEOUT_S, poll_interval_s: float = POLL_INTERVAL_S,
     sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-) -> dict[str, int]:
+) -> NewsJudgeStats:
     """지난 배치 수거 → 새 기사 배치 제출 → 끝날 때까지(최대 ``poll_timeout_s``) 기다려 수거.
 
     반환 stats: target(이번에 낸 기사 수)·judged·parse_failures·api_failures·in_flight(못
@@ -663,7 +665,8 @@ def main() -> int:
 
     from .storage import connect
 
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+    creds = AnthropicSettings.from_env(os.environ)
+    api_key = creds.api_key
     if not api_key:
         raise SystemExit("환경변수 ANTHROPIC_API_KEY 필요")
 

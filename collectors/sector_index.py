@@ -22,6 +22,7 @@ from kiwoom_client.base import KiwoomAPIError
 
 from .config import make_api, mask_dsn
 from .kiwoom_cli import sweep_exit_code
+from .settings import LIMITS
 from .storage import connect, days_ago, default_db_path, to_int, upsert_sector_index
 
 # ka20006 response: list key for daily bars.
@@ -166,12 +167,12 @@ def main() -> int:
     parser.add_argument("--base-dt", default="", help="이 날짜(YYYYMMDD)부터 과거로. 기본 오늘")
     parser.add_argument("--until", default="", help="이 날짜(YYYYMMDD)까지 페이지를 거슬러 간다")
     parser.add_argument(
-        "--rate", type=float, default=0.9, help="TR당 요청 속도(req/s). 429 방지용 기본값"
+        "--rate", type=float, default=LIMITS.kiwoom.rate_per_sec, help="TR당 요청 속도(req/s). 429 방지용 기본값"
     )
     args = parser.parse_args()
 
     con = connect(args.db)
-    api = make_api(is_mock=not args.prod, rate_limit=args.rate, max_retries=5)
+    api = make_api(is_mock=not args.prod, rate_limit=args.rate, max_retries=LIMITS.kiwoom.max_retries)
 
     sectors = fetch_sector_list(api)
     if args.codes:

@@ -18,7 +18,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from airflow.models import Variable
 
@@ -32,6 +32,7 @@ sys.path.insert(0, "/opt/airflow")
 from collectors.config import DART_KEY_ENV_VARS  # noqa: E402
 from collectors.proc import stream_subprocess  # noqa: E402
 from collectors.alert import format_task_failure, notify  # noqa: E402
+from collectors.settings import TimescaleSettings  # noqa: E402
 
 
 def alert_task_failure(context: Mapping[str, Any]) -> None:
@@ -81,7 +82,22 @@ DAG_DEFAULT_ARGS = {"on_failure_callback": alert_task_failure}
 #: 글자 그대로 반복하고 있었다 — 공통값을 여기 두면 나머지 7개(sharadar 의
 #: retries=2, earnings_backfill 의 30분, 폐지 백필의 20분)가 "일부러 다른 값"
 #: 으로 눈에 띈다. 반복된 리터럴 사이에서는 그 의도가 안 보인다.
-DEFAULT_TASK_KW = {"retries": 1, "retry_delay": timedelta(minutes=10)}
+class TaskPolicy(NamedTuple):
+    """콜렉터 @task 의 재시도 정책(DAG 쪽 상수). 값은 아래 ``TASK_POLICY`` 하나뿐이다.
+
+    Attributes:
+        retries: 재시도 횟수.
+        retry_delay: 재시도 간격.
+    """
+
+    retries: int = 1
+    retry_delay: timedelta = timedelta(minutes=10)
+
+
+TASK_POLICY = TaskPolicy()
+
+#: ``@task(**DEFAULT_TASK_KW)`` 로 펼쳐 쓰는 dict — :data:`TASK_POLICY` 와 같은 값이다.
+DEFAULT_TASK_KW = {"retries": TASK_POLICY.retries, "retry_delay": TASK_POLICY.retry_delay}
 
 
 def timescale_dsn() -> str:
@@ -93,11 +109,8 @@ def timescale_dsn() -> str:
     Raises:
         KeyError: 필수 ``TIMESCALE_*`` 환경변수가 없을 때.
     """
-    return (
-        f"postgresql://{os.environ['TIMESCALE_USER']}:{os.environ['TIMESCALE_PASSWORD']}"
-        f"@{os.environ['TIMESCALE_HOST']}:{os.environ.get('TIMESCALE_PORT', '5432')}"
-        f"/{os.environ['TIMESCALE_DB']}"
-    )
+    # 읽는 이름·기본 포트·KeyError 순서는 예전 f-string 과 같다(collectors/settings.py).
+    return TimescaleSettings.from_env(os.environ).dsn
 
 
 def kiwoom_env() -> dict[str, str]:
