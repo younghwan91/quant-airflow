@@ -415,6 +415,51 @@ SELECT EXISTS (SELECT 1 FROM ticks WHERE ts >= '$expected'::date + 1 AND ts < '$
     return 0
 }
 
+# earnings_disclosures(실적 공시 접수일, daily_dart_filing_dates 평일 20:10). 2026-10-12 백필 뒤 정기 수집이 없어
+# max(rcept_dt) 가 두 달 가까이 멈췄는데 아무 경보도 없었다 — swing-it pead_rank_F1 이 2026Q3 을 조용히 버렸다
+# (CLAUDE.md §5 "실행 0회는 실패로 안 잡힌다"). 둘을 본다:
+#   ① 마지막 **성공** 런이 96시간 안인가 — 금 20:10 → 월 11:35 가 64시간이라 주말엔 안 울린다. 실패한 런은
+#      report_failures 가 잡고, 이건 런이 아예 없는 경우(paused·스케줄 누락·DAG 파싱 실패)를 잡는다.
+#   ② 데이터가 움직이나 — 공시가 없는 주가 정상이라 max(rcept_dt) 는 약한 신호다(2019~ 실측 최대 공백 35일,
+#      1·4·7·10월 초). 40일을 넘으면 수집기는 도는데 아무것도 안 넣는 것이다.
+EARNINGS_DISCLOSURES_FIRST_RUN_CUTOFF="2026-12-08 12:00"   # DAG 첫 런(12-07 20:10) 전엔 런 없음을 안 울린다
+
+report_earnings_disclosures() {
+    local row last age_h maxd lag
+    if ! row=$(meta_q "
+SELECT coalesce(to_char(max(end_date) AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI') || '|'
+       || floor(extract(epoch FROM now() - max(end_date)) / 3600)::int, '')
+  FROM dag_run WHERE dag_id = 'daily_dart_filing_dates' AND state = 'success';"); then
+        warn "earnings_disclosures: Airflow 메타 DB 조회 실패 (daily_dart_filing_dates 런 확인 불가)"
+    else
+        IFS='|' read -r last age_h <<< "$(printf '%s' "$row" | tr -d '\n')"
+        if [ -z "${last:-}" ]; then
+            if [[ "$(date '+%F %H:%M')" > "$EARNINGS_DISCLOSURES_FIRST_RUN_CUTOFF" ]]; then
+                warn "earnings_disclosures: daily_dart_filing_dates 성공 런이 하나도 없다 — DAG 가 안 돈다"
+            else
+                log "earnings_disclosures: daily_dart_filing_dates 첫 런 전"
+            fi
+        elif [ "$age_h" -ge 96 ] 2>/dev/null; then
+            warn "earnings_disclosures: daily_dart_filing_dates 마지막 성공 $last (${age_h}시간 전) — 런이 멈췄다"
+        else
+            log "earnings_disclosures: daily_dart_filing_dates 마지막 성공 $last"
+        fi
+    fi
+    row=$(ts_psql -qtA -c "SET statement_timeout='30s'" -c "
+SELECT coalesce(max(rcept_dt)::text, '') || '|' || coalesce((current_date - max(rcept_dt))::text, '')
+  FROM earnings_disclosures
+" 2>/dev/null)
+    IFS='|' read -r maxd lag <<< "$row"
+    if [ -z "${maxd:-}" ]; then
+        warn "earnings_disclosures: max(rcept_dt) 조회 실패 (DB 연결 안 됨?)"
+    elif [ "$lag" -ge 40 ] 2>/dev/null; then
+        warn "earnings_disclosures: 최신 접수일 $maxd (${lag}일 전) — 역대 최대 공백 35일을 넘었다, 수집이 아무것도 안 넣는다"
+    else
+        log "earnings_disclosures: 최신 접수일 $maxd"
+    fi
+    return 0
+}
+
 report_coverage
 # report_coverage 와 달리 주말·오전에도 돈다 — 전 거래일을 보는 점검이라
 # "오늘 장이 섰나" 와 무관하고, 토 10:00 의 daily_short_credit 실행분(금요일치)도
@@ -427,6 +472,7 @@ report_theme_freshness
 report_toss_news_freshness
 report_backup_freshness
 report_paper_ledger
+report_earnings_disclosures
 if [ ${#WARNINGS[@]} -gt 0 ]; then
     printf '%s\n' "${WARNINGS[@]}" | scripts/alert.sh warn "헬스체크 경보 ${#WARNINGS[@]}건 ($today)"
 fi
