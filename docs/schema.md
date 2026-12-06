@@ -215,6 +215,7 @@ psql "$KR_QUANT_DB" -v ON_ERROR_STOP=1 -f sql/migrations/001_earnings_knowledge_
 | `037_daily_bars_listed_naver` | `daily_bars_listed_naver` 신설 — 상장 종목 네이버 수정주가 2007-11~2016-09, v2 의 빠진 수정 이벤트(거래정지 뒤 재개일 감자·병합) 추정 기준. 수익률 원천 아님 |
 | `038_daily_bars_adj_v2_swap_2008` | `daily_bars_adj_v2_build`(2007-11-22~, 1,001만행) → `daily_bars_adj_v2`, 옛 표 → `daily_bars_adj_v2_2016`. 검사 4종 결과는 038 머리말 |
 | `039_shares_original_filing` | `shares_original_filing` 신설 — stockTotqySttus `rcept_no` 가 마지막 정정본이라 `knowledge_date` 가 늦다(비교 가능 17,425행 중 3,397, 30일+ 2,202). 본표는 고치지 않는다 |
+| `040_earnings_kd_to_filing_date` | **데이터 정정** — `earnings` 의 `knowledge_date` 가 정기보고서 접수일보다 이른 12,700행(전부 `avail_date` 로 찍힌 백필분)을 접수일로 옮겼다(사용자 승인 12-07, AUDIT M-01). 원래 행은 `legacy.earnings_kd_before_filing`. 코드는 #69 |
 
 > ⚠️ 001 은 코드가 먼저 나가고 DB 적용이 3일 늦었다. 그 사이 `daily_earnings` 가
 > 초록불이었던 건 비수기라 `rows=0` 이어서 DB 를 건드리기 전에 빠져나갔기 때문이지,
