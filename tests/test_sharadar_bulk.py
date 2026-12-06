@@ -195,7 +195,7 @@ def test_missing_manifest_reads_as_empty_not_an_error(tmp_path):
 
 def test_corrupt_manifest_reads_as_empty(tmp_path):
     """깨진 매니페스트 때문에 전체가 멈추면 안 된다 — 다시 받으면 그만이다."""
-    (tmp_path / "manifest.json").write_text("{ this is not json")
+    (tmp_path / "manifest.json").write_text("{ this is not json", encoding="utf-8")
 
     assert read_manifest(tmp_path) == {}
 
@@ -214,7 +214,7 @@ def test_manifest_json_is_human_readable(tmp_path, table):
     """운영 중에 사람이 읽고 판단하는 파일이다 — 한 줄로 뭉치면 안 된다."""
     write_manifest(tmp_path, {f"{table}.csv.zip": {"modified": "x", "size": 1}})
 
-    text = (tmp_path / "manifest.json").read_text()
+    text = (tmp_path / "manifest.json").read_text(encoding="utf-8")
 
     assert "\n" in text
     assert json.loads(text)

@@ -104,7 +104,7 @@ class Dart:  # pragma: no cover — 네트워크
         cache.mkdir(parents=True, exist_ok=True)
         # 키별 오늘 호출 수 — 같은 날 다시 시작해도 상한이 이어진다(키 하나 = 프로세스 하나 전제)
         self._counter = cache / f"calls_{key_name or 'key'}_{time.strftime('%Y%m%d')}.txt"
-        self.today = int(self._counter.read_text() or 0) if self._counter.exists() else 0
+        self.today = int(self._counter.read_text(encoding="utf-8") or 0) if self._counter.exists() else 0
 
     def _tick(self) -> None:
         """호출 하나를 센다. 50회마다 카운터를 디스크에 남긴다.
@@ -218,7 +218,7 @@ class Dart:  # pragma: no cover — 네트워크
             if not rows:
                 raise RuntimeError("corpCode 가 비었다 — 0건 성공으로 넘기지 않는다(CLAUDE.md §5)")
             atomic_write(p, json.dumps(rows, ensure_ascii=False).encode())
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
 
     def filings(self, corp: str, bgn: str, end: str) -> list[dict]:
         """한 법인의 정기공시(``pblntf_ty=A``) 목록 — 전 페이지를 받아 캐시한다.
@@ -236,7 +236,7 @@ class Dart:  # pragma: no cover — 네트워크
         """
         p = self.cache / f"list_{corp}_{bgn}_{end}.json"
         if p.exists():
-            return json.loads(p.read_text())
+            return json.loads(p.read_text(encoding="utf-8"))
         items, page = [], 1
         while True:
             d = self._json("list.json", corp_code=corp, bgn_de=bgn, end_de=end, pblntf_ty="A",
@@ -311,7 +311,7 @@ def _codes(arg: str) -> list[str]:
     Returns:
         종목코드 목록.
     """
-    return Path(arg[1:]).read_text().split() if arg.startswith("@") else arg.split(",")
+    return Path(arg[1:]).read_text(encoding="utf-8").split() if arg.startswith("@") else arg.split(",")
 
 
 def _years(arg: str) -> list[int]:
@@ -384,7 +384,7 @@ def _corp_map(dart: Dart, map_path: str | None) -> dict[str, list[str]]:  # prag
     Returns:
         종목코드 → DART 고유번호 목록.
     """
-    return corp_map(dart.corp_rows(), json.loads(Path(map_path).read_text()) if map_path else None)
+    return corp_map(dart.corp_rows(), json.loads(Path(map_path).read_text(encoding="utf-8")) if map_path else None)
 
 
 def read_jsonl(path: Path, *, repair: bool = True) -> list[dict]:
@@ -404,7 +404,7 @@ def read_jsonl(path: Path, *, repair: bool = True) -> list[dict]:
     """
     if not path.exists():
         return []
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     out = []
     for i, line in enumerate(lines):
         if not line.strip():
@@ -416,7 +416,7 @@ def read_jsonl(path: Path, *, repair: bool = True) -> list[dict]:
                 raise
             log.warning("잘린 마지막 줄을 버린다: %s…", line[:60])
             if repair:
-                path.write_text("".join(x + "\n" for x in lines[:i]))
+                path.write_text("".join(x + "\n" for x in lines[:i]), encoding="utf-8")
     return out
 
 
@@ -571,7 +571,7 @@ def run(a: argparse.Namespace) -> int:  # pragma: no cover — 네트워크
     bgn, end = list_window(years)
     stats: Counter = Counter()
     stopped = None
-    with out.open("a") as fo, errlog.open("a") as fe:
+    with out.open("a", encoding="utf-8") as fo, errlog.open("a", encoding="utf-8") as fe:
         for code in _codes(a.codes):
             if code in done:
                 stats["resumed_skip"] += 1
@@ -616,7 +616,7 @@ def compare(a: argparse.Namespace) -> int:  # pragma: no cover — DB
     """
     import psycopg2
 
-    rows = [json.loads(x) for x in Path(a.jsonl).read_text().splitlines() if x.strip()]
+    rows = [json.loads(x) for x in Path(a.jsonl).read_text(encoding="utf-8").splitlines() if x.strip()]
     by = {r["code"]: r for r in rows}
     codes = list(by)
     con = psycopg2.connect(os.environ["KR_QUANT_DB"])
@@ -773,7 +773,7 @@ def map_delisted(a: argparse.Namespace) -> int:  # pragma: no cover — 네트�
         kind = "class_share" if parent else "common"
         st = re.sub(r"_\d+$", "", rec["status"]).replace("class_share_of", "class_share_mapped")
         stats[(group, kind, st)] += 1
-    Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=0))
+    Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding="utf-8")
     for k, v in sorted(stats.items()):
         print(k, v)
     print("dart_calls", dart.calls)
@@ -948,7 +948,7 @@ def reparse_prior(a: argparse.Namespace) -> int:  # pragma: no cover — 캐시�
     if not st["records"]:
         raise RuntimeError("전년 동기 열을 만든 레코드 0건 — 빈 결과를 성공으로 넘기지 않는다(CLAUDE.md §5)")
     if a.out:
-        with Path(a.out).open("w") as fo:
+        with Path(a.out).open("w", encoding="utf-8") as fo:
             for line in out:
                 fo.write(json.dumps(line, ensure_ascii=False) + "\n")
     print(json.dumps(dict(st), ensure_ascii=False))
@@ -1022,7 +1022,7 @@ def targets(a: argparse.Namespace) -> int:  # pragma: no cover — 네트워크�
 
     years = _years(a.years)
     dart = _dart(a)
-    mapping = json.loads(Path(a.map).read_text()) if a.map else {}
+    mapping = json.loads(Path(a.map).read_text(encoding="utf-8")) if a.map else {}
     corp = corp_map(dart.corp_rows(), mapping)
     con = psycopg2.connect(os.environ["KR_QUANT_DB"])
     try:
@@ -1097,8 +1097,8 @@ def coverage(a: argparse.Namespace) -> int:  # pragma: no cover — DB·캐시
 
     years = _years(a.years)
     cache = Path(a.cache).expanduser()
-    mapping = json.loads(Path(a.map).read_text()) if a.map else {}
-    corp = corp_map(json.loads((cache / "corpCode.json").read_text()), mapping)
+    mapping = json.loads(Path(a.map).read_text(encoding="utf-8")) if a.map else {}
+    corp = corp_map(json.loads((cache / "corpCode.json").read_text(encoding="utf-8")), mapping)
     bgn, end = list_window(years)
     con = psycopg2.connect(os.environ["KR_QUANT_DB"])
     try:
@@ -1147,7 +1147,7 @@ def coverage(a: argparse.Namespace) -> int:  # pragma: no cover — DB·캐시
             p = cache / f"list_{cp}_{bgn}_{end}.json"
             if not p.exists():
                 return None
-            items += json.loads(p.read_text())
+            items += json.loads(p.read_text(encoding="utf-8"))
         return dd.periodic_years(items, dec_only=True), dd.periodic_years(items, dec_only=False)
 
     table = []
@@ -1183,7 +1183,7 @@ def coverage(a: argparse.Namespace) -> int:  # pragma: no cover — DB·캐시
                       "with_rows_pct_ex_known": round(c["with_rows"] / (c["n"] - known), 4) if c["n"] > known else None,
                       "non_dec_day_share": round(c["non_dec_days"] / tot_days, 4) if tot_days else None})
     if a.out:
-        Path(a.out).write_text(json.dumps(table, ensure_ascii=False, indent=1))
+        Path(a.out).write_text(json.dumps(table, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{'연도':>4} {'구분':<8} {'분모':>5} {'실적있음':>8} {'비율':>6} {'제외후':>6} {'비12월':>6} {'비12월 종목-일':>12} "
           f"{'외국':>4} {'매핑없음':>8} {'보고서없음':>9} {'미실행':>6}  가격")
     for r in table:

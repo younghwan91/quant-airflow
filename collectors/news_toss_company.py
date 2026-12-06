@@ -515,7 +515,7 @@ def load_ledger(path: Path | None) -> list[dict]:
     """
     if path is None or not path.exists():
         return []
-    runs = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    runs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     return sorted((r for r in runs if r.get("status") == "ok"), key=lambda r: r["run_started"])
 
 
@@ -563,7 +563,7 @@ def import_archive(con: Any, archive: Path, ledger: Path | None, size: int = UNI
         data = archive / f"{done.stem}.jsonl"
         if not data.exists():
             continue
-        for line in data.read_text().splitlines():
+        for line in data.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 r = json.loads(line)
                 nid, c = r.get("id"), r.get("createdAt")
@@ -572,12 +572,12 @@ def import_archive(con: Any, archive: Path, ledger: Path | None, size: int = UNI
 
     for n, done in enumerate(done_files, 1):
         code = done.stem
-        meta = json.loads(done.read_text())
+        meta = json.loads(done.read_text(encoding="utf-8"))
         done_at = dt.datetime.fromisoformat(meta["finished_at"])
         if done_at.tzinfo is None:
             done_at = done_at.replace(tzinfo=KST)
         data = archive / f"{code}.jsonl"
-        raws = [json.loads(line) for line in data.read_text().splitlines() if line.strip()] if data.exists() else []
+        raws = [json.loads(line) for line in data.read_text(encoding="utf-8").splitlines() if line.strip()] if data.exists() else []
         oldest = None
         n_backfill = 0
         for r in raws:

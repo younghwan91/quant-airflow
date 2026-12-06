@@ -238,15 +238,15 @@ def test_import_archive_uses_global_earliest_version_and_records_ledger(tmp_path
     arc = tmp_path / "arc"
     arc.mkdir()
     (arc / "AAA.jsonl").write_text("\n".join(json.dumps(r) for r in [
-        _raw("s1", "2026-09-10T10:00:00"), _raw("s2", "2026-09-23T09:00:00")]) + "\n")
-    (arc / "BBB.jsonl").write_text(json.dumps(_raw("s1", "2026-09-10T09:00:00")) + "\n")
+        _raw("s1", "2026-09-10T10:00:00"), _raw("s2", "2026-09-23T09:00:00")]) + "\n", encoding="utf-8")
+    (arc / "BBB.jsonl").write_text(json.dumps(_raw("s1", "2026-09-10T09:00:00")) + "\n", encoding="utf-8")
     for c, status in (("AAA", "done"), ("BBB", "page_cap")):
         (arc / f"{c}.done").write_text(json.dumps(
-            {"status": status, "rows": 1, "since": "2023-03-16", "finished_at": "2026-09-17T03:58:00+09:00"}))
+            {"status": status, "rows": 1, "since": "2023-03-16", "finished_at": "2026-09-17T03:58:00+09:00"}), encoding="utf-8")
     ledger = tmp_path / "ledger.jsonl"
     ledger.write_text(json.dumps({"run_started": "2026-09-23T16:30:00+09:00",
                                   "run_finished": "2026-09-23T16:45:00+09:00", "since": "2026-09-23",
-                                  "until": "2026-09-23", "codes": 2, "status": "ok"}) + "\n")
+                                  "until": "2026-09-23", "codes": 2, "status": "ok"}) + "\n", encoding="utf-8")
 
     total = m.import_archive(con, arc, ledger)
     assert total["articles_new"] == 2 and total["pairs_new"] == 3

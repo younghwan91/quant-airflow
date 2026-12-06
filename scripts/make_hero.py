@@ -99,7 +99,7 @@ def load_from_db() -> list[dict]:
     finally:
         conn.close()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with CSV_PATH.open("w", newline="") as f:
+    with CSV_PATH.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["year", "listed", "delisted"])
         w.writeheader()
         w.writerows(rows)
@@ -112,7 +112,7 @@ def load_from_csv() -> list[dict]:
     Returns:
         ``year``·``listed``·``delisted`` dict 리스트.
     """
-    with CSV_PATH.open() as f:
+    with CSV_PATH.open(encoding="utf-8") as f:
         return [{"year": r["year"], "listed": int(r["listed"]), "delisted": int(r["delisted"])} for r in csv.DictReader(f)]
 
 

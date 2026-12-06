@@ -407,7 +407,7 @@ def test_apply_originals_additive_with_expect(tmp_path, monkeypatch):
     base = {"knowledge_date": "2022-08-12", "shares": 100, "first_public_date": "2022-03-16"}
     lines = [{**base, "code": "A", "date": "2021-12-31", "rcept_no": "R1", "shares_original": 100, "why": "ok"},
              {**base, "code": "B", "date": "2021-12-31", "rcept_no": "R2", "shares_original": None, "why": "no_table"}]
-    ledger.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    ledger.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
     args = type("A", (), {"db": str(db), "apply_original": str(ledger), "dry_run": False, "expect_rows": 2})
     with pytest.raises(AssertionError):
         ds.apply_originals(args)

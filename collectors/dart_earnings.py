@@ -675,7 +675,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
 
         done: set[str] = set()
         if args.out and os.path.exists(args.out):
-            for r in csv.reader(open(args.out)):
+            for r in csv.reader(open(args.out, encoding="utf-8")):
                 if r:
                     done.add(r[0])
 
@@ -708,7 +708,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             return 0
 
         ki = [0]
-        f = open(args.out, "a", newline="") if args.out else None
+        f = open(args.out, "a", newline="", encoding="utf-8") if args.out else None
         w = csv.writer(f) if f else None
         n = 0
         for i, code in enumerate(codes, 1):

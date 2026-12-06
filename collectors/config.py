@@ -53,7 +53,7 @@ def load_keys(env_path: str | Path | None = None) -> tuple[str, str]:
 
     path = Path(env_path) if env_path else (repo_root() / ".env")
     if (not app_key or not app_secret) and path.exists():
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line.startswith("#") or "=" not in line:
                 continue

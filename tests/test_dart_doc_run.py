@@ -69,9 +69,9 @@ def test_corp_map_drops_unconfirmed_delisted_mapping():
 
 def test_read_jsonl_drops_truncated_last_line(tmp_path):
     p = tmp_path / "out.jsonl"
-    p.write_text('{"code": "000001", "records": []}\n{"code": "0000')
+    p.write_text('{"code": "000001", "records": []}\n{"code": "0000', encoding="utf-8")
     assert [r["code"] for r in dr.read_jsonl(p)] == ["000001"]
-    assert p.read_text() == '{"code": "000001", "records": []}\n'
+    assert p.read_text(encoding="utf-8") == '{"code": "000001", "records": []}\n'
 
 
 def test_yield_counts_unmapped_codes_and_fails_empty_years():

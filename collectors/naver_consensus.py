@@ -122,13 +122,13 @@ async def _run(args: argparse.Namespace) -> int:
     else:
         con.close()
         if os.path.exists(args.out):
-            for r in csv.reader(open(args.out)):
+            for r in csv.reader(open(args.out, encoding="utf-8")):
                 if r and r[0] == today:
                     done.add(r[1])  # (date, code) already collected today
 
     pending = [c for c in codes if c not in done]
 
-    f = open(args.out, "a", newline="") if args.out else None
+    f = open(args.out, "a", newline="", encoding="utf-8") if args.out else None
     w = csv.writer(f) if f else None
     n = 0
     # DB 경로: future 완료마다 개별 upsert(~2,600회 라운드트립) 대신 _CHUNK_SIZE개
