@@ -174,6 +174,7 @@ DAG 는 수집기를 `python -m collectors.<이름> … --db <DSN>` 으로 부�
 | [`docs/sharadar.md`](docs/sharadar.md) | 미국(Sharadar) 파이프라인 설계(중단 상태) |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 데이터 흐름, DAG 시간표(KST), 모듈 호출 관계, 외부 API·DB·경로·환경변수 명세 |
 | [`AUDIT_MASTER.md`](AUDIT_MASTER.md) | 2026-12-06 정적 감사 — 등급별 이슈와 수정 diff, 패치 로드맵 |
+| [`docs/code_reviews/`](docs/code_reviews/README.md) | 소스 파일별 심층 코드 리뷰·데이터 흐름 명세(69개) |
 
 ## 기여 및 이슈
 
