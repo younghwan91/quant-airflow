@@ -71,5 +71,5 @@
 ## 7. 테스트 커버리지
 
 - 이 파일 자체를 검사하는 테스트는 없다(크론 문법·경로 존재·`BACKUP_LOG` 와 리다이렉트 파일 일치 여부).
-- 감싸는 쪽은 `tests/test_cron_run.py`, 헬스체크는 `tests/test_toss_news_monitor.py`·`test_earnings_disclosures_monitor.py`·`test_paper_ledger_monitor.py` 가 본다. 백업 스크립트는 테스트가 없다.
+- 감싸는 쪽은 `tests/test_cron_run.py`, 헬스체크는 `tests/test_earnings_disclosures_monitor.py`·`test_paper_ledger_monitor.py` 가 본다. 백업 스크립트는 테스트가 없다.
 - 제안: "각 줄의 `BACKUP_LOG` 값 == 리다이렉트 대상", "참조 스크립트가 레포에 존재" 를 보는 정적 테스트 하나면 이 파일의 회귀를 막는다.

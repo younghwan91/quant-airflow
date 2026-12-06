@@ -16,7 +16,7 @@
 | 입력 env | `BACKUP_OK_MARKER`(기본 `~/logs/quant-airflow/backup_last_ok`), `PAPER_WORKTREE`(기본 swing-it 전용 워크트리), `PAPER_LOG`(기본 `~/logs/swing-it-paper.log`). 테스트는 `PATH` 앞에 가짜 `docker`·`date` 를 둔다 |
 | `.env` 에서 읽는 키 | `AIRFLOW_META_USER`·`AIRFLOW_META_DB`·`TIMESCALE_USER`·`TIMESCALE_DB`·`BACKUP_DB_CONTAINER`(없으면 `quant-airflow-timescaledb-replica-1`) — `env_get` 으로 키 단위 |
 | 상수 | `PAPER_LEDGERS`(leader 6팔), `PEAD_FIRST_ROW_CUTOFF="2026-11-06 12:00"`, `EARNINGS_DISCLOSURES_FIRST_RUN_CUTOFF="2026-12-08 12:00"` |
-| 단계 | `report_coverage` → `report_short_selling` → `report_failures` → `report_paused` → `report_replication` → `report_theme_freshness` → `report_toss_news_freshness` → `report_backup_freshness` → `report_paper_ledger` → `report_earnings_disclosures` → 경보가 있으면 `alert.sh warn "헬스체크 경보 N건 (날짜)"` 1건 |
+| 단계 | `report_coverage` → `report_short_selling` → `report_failures` → `report_paused` → `report_replication` → `report_theme_freshness` → `report_backup_freshness` → `report_paper_ledger` → `report_earnings_disclosures` → 경보가 있으면 `alert.sh warn "헬스체크 경보 N건 (날짜)"` 1건 |
 | 종료코드 | **항상 0** — `cron_run.sh` 는 비정상 종료(예: bash 자체 실패)만 잡는다 |
 | 계약 | `warn()` 이 로그에 `⚠️` 줄을 쓰고 `WARNINGS` 배열에 모은다 → 끝에서 한 번에 한 건(줄바꿈 본문). alert.sh 가 `[alert.py] …` 마커를 stdout 에 찍어 같은 로그로 들어간다. `backup_to_gdrive.sh` 와는 `backup_last_ok` 파일(mtime)·`BACKUP_DB_CONTAINER` 키를 공유한다. swing-it `paper_daily.sh` 와는 로그 머리 `== <날짜> …`·`실패:`·`시작 전`·`감시: 표류` 줄과 장부 jsonl 행 머리 형식을 공유한다 |
 
@@ -66,7 +66,7 @@
 ### `report_failures`
 - `task_instance` 에서 `state='failed'` 이고 `coalesce(end_date, start_date)` 가 최근 24시간 안인 `dag.task` 목록. 비면 "없음", 있으면 `⚠️`, 메타DB 조회 실패도 `⚠️`. 실패 하나가 연속 두 실행에 찍힌다(상태 파일 없는 "직전 실행 이후" 보다 빠뜨림이 없는 쪽을 택했다 — N-02 해결, #59).
 - 한계: `upstream_failed` 는 세지 않는다(상류가 이미 잡힌다는 전제). 계속 `running` 인 태스크(타임아웃 없는 걸린 수집기)는 보지 않는다.
-- 토스 차단(10-30~) 이후 평일엔 이 줄이 매번 `⚠️` 다(N-04).
+- 토스 차단(10-30~) 이후 평일엔 이 줄이 매번 `⚠️` 였다(N-04) — 2026-12-07 토스 태스크를 끄고 빼서 해소(#62).
 
 ### `report_paused`
 - `is_paused AND is_active` 인 DAG 목록 — `airflow-init` 이 기동 때 전부 unpause 하므로 보통 비어야 한다. `schedule=None` DAG 는 paused 가 아니라 잡히지 않는다(의도).
@@ -78,9 +78,9 @@
 ### `report_theme_freshness`
 - `theme_members.snapshot_date` 최대와 `daily_bars.date` 최대의 차이(일). 하나라도 비면 `⚠️ 점검 실패`, 차이 > 0 이면 `⚠️ 묵었다`. 휴장일엔 둘 다 안 움직여 오탐이 없다. scalp-it 테마 스냅샷의 감시를 이 레포가 대신한다. statement_timeout 없음(N-09).
 
-### `report_toss_news_freshness`
+### `report_toss_news_freshness` (2026-12-07 삭제, #62)
 - statement_timeout 30초. 기대일 = 오늘 미만 30일 안의 `daily_bars` 최대일. 하이라이트(`news_articles` source toss 의 `collected_at` KST 날짜)와 종목별 원장(`news_company_feed_fetches` done 의 `finished_at` KST 날짜)이 기대일보다 이르거나 없으면(`없음`) 한 줄로 `⚠️`. 조회 실패는 `⚠️ 점검 실패`.
-- 토스 차단이 계속되는 동안 매 실행 울린다(N-04).
+- 토스 차단이 계속되는 동안 매 실행 울렸다(N-04). **2026-12-07 토스 수집을 코드에서 끄면서 함수·호출·테스트를 지웠다(#62)** — 스크립트엔 이유 주석만 남는다. 위 설명은 되살릴 때를 위한 기록이다.
 
 ### `report_backup_freshness`
 - 마커 파일이 없으면 `⚠️ 성공 기록 없음`. 있으면 첫 줄(시각 문자열)과 mtime 나이(시간). 36시간 이상이면 `⚠️`. 마커는 `backup_to_gdrive.sh` 의 EXIT 트랩이 `BACKUP_ONLY=all` 성공 때만 쓴다 — 16:15 틱 백업 성공은 이 점검에 반영되지 않는다.
@@ -116,7 +116,7 @@
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
 | N-02 | Medium | **해결(#59: 24시간 창·`report_bars_raw_freshness`)** `report_failures` 의 창이 "오늘 00:00 KST 이후 시작" 이라 18:10 이후 시작한 태스크 실패(`weekly_wics`·`daily_index_notices`·`daily_bars_raw`·`daily_dart_filing_dates`)는 어느 실행에도 안 잡힌다. 웹훅 URL 미설정이라 콜백 알림도 `alerts.log` 에만 있다. `daily_bars_raw` 는 신선도 점검도 없어 완전히 맹점이다. 창을 "직전 실행 시각 이후"(또는 최근 24시간)로 바꾸면 닫힌다 | `report_failures` |
-| N-04 | Medium | 토스 차단(10-30~) 이후 평일마다 `report_failures`(토스 태스크 4건)와 `report_toss_news_freshness` 가 매 실행 울려 경보 1건이 상시화됐다. 새 실패가 같은 알림 본문 안에 묻힌다. 차단을 알고 있는 동안은 그 둘을 한 줄 "알려진 장애" 로 접거나, 수집을 코드에서 끄는 결정이 필요하다(§1 승인 대상) | `report_failures`, `report_toss_news_freshness`, 끝의 `alert.sh warn` |
+| N-04 | Medium | **해결(#62, 2026-12-07)**: 토스 수집을 코드에서 끄고(`daily_toss_company_news` `schedule=None`, `collect_toss_news` 제거) `report_toss_news_freshness` 를 지웠다 — 원래: 토스 차단(10-30~) 이후 평일마다 `report_failures`(토스 태스크 4건)와 `report_toss_news_freshness` 가 매 실행 울려 경보 1건이 상시화됐다. 새 실패가 같은 알림 본문 안에 묻힌다. 차단을 알고 있는 동안은 그 둘을 한 줄 "알려진 장애" 로 접거나, 수집을 코드에서 끄는 결정이 필요하다(§1 승인 대상) | `report_failures`, `report_toss_news_freshness`, 끝의 `alert.sh warn` |
 | N-08 | Low | **해결(#59: `report_import_errors`)** Airflow import error 점검이 없다. `_common.py` 가 파싱 시점에 collectors 세 모듈을 import 하므로 하나가 깨지면 전 DAG 가 import error — `report_failures`(실행 없음)·`report_paused`(paused 아님)로 안 보인다. `SELECT filename FROM import_error` 한 줄을 `warn` 으로 붙이면 된다 | `report_paused`, `meta_q` |
 | N-09 | Low | `report_coverage`·`report_short_selling`·`report_theme_freshness`·`report_replication` 에 statement_timeout 이 없고 `docker exec` 타임아웃도 없다. `ts_psql` 안에서 `-c "SET statement_timeout='30s'"` 를 기본으로 앞세우면 한 곳에서 끝난다 | `ts_psql`, 각 report_* |
 | N-10 | Low | `env_get` 이 따옴표를 벗기지 않고 `tail -n 1` 도 없다 — `.env` 에 따옴표 값·중복 키가 생기면 psql `-U`·`-d` 가 틀린 값으로 간다. alert.sh 의 `env_get` 과 맞춘다 | `env_get` |
@@ -127,7 +127,7 @@
 
 ## 7. 테스트 커버리지
 
-- `tests/test_toss_news_monitor.py`: 가짜 `docker`·`date` 로 스크립트를 통째로 돌려 `report_toss_news_freshness` 를 본다 — 신선·전 거래일 수집·둘 다 묵음·한쪽만 묵음·수집 이력 없음·DB 다운, 경보가 `ALERT_LOG` 까지 가는지.
+- (`tests/test_toss_news_monitor.py` 는 #62 에서 `report_toss_news_freshness` 와 함께 지웠다.)
 - `tests/test_earnings_disclosures_monitor.py`: 정상·주말 공백·런 멈춤·첫 런 시한 전후·데이터 정체·40일 미만 비수기·DB 실패.
 - `tests/test_paper_ledger_monitor.py`: 전부 신선·`시작 전` 허용과 그 시한·장부 정체·팔별 경보·오늘/과거 `실패:`·죽은 크론·로그 파일 없음·워크트리 없음·주말 기대일·DB 다운·달력 정체(ticks)·mtf30 정체/표류.
 - `tests/test_health_check_gaps.py`: `report_failures` 24시간·end_date 창과 조회 실패, `report_import_errors`(없음·있음·조회 실패·빈 답), `report_bars_raw_freshness`(신선·18:10·묵음·이력 없음·반쪽·DB 다운).

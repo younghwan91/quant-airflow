@@ -27,7 +27,7 @@
 | `shares_outstanding_history` | 상장주식수 이력(point-in-time 시총 계산용). `source` 가 kiwoom(주간 스냅샷)/krx(중단)/dart(과거 백필)를 구분. 키움은 현재 스냅샷만 주므로 **2016~2025 구간은 DART `--listed` 백필로 채운다**. `knowledge_date`: dart 는 **마지막 정정본** 접수일이라 늦다(첫 공시는 아래 표), 키움은 2026-11-02 뒤 행만 `date` 와 같고 앞은 NULL — **`coalesce(knowledge_date, date)` 로 읽는다**(`knowledge_date <= x` 는 키움 행을 통째로 뺀다). 빈 해는 `backfill_markers` `dart_shares_013:<연도>` = DART 에 보고서 없음(013)일 때만 |
 | `shares_original_filing` | 위 dart 행의 **처음 공개된 날·그때 값**(`first_public_date`·`rcept_no`·`shares_original`, 039). 원본 공시 원문에서 읽었다. 행이 없으면 늦은 도장이 그대로다. point-in-time 시총은 두 표를 합쳐 as-of 한다(같은 기준일은 늦게 안 판이 덮는다) — krx-quant-core `load_risk_inputs(shares_basis="first_public")` |
 | `consensus` | 네이버 애널리스트 컨센서스(목표가·투자의견·EPS) |
-| `news_articles` | krx-news-client(pip)로 수집한 뉴스(현재 토스만). PK `(id, published_at)` — `id`=`make_article_id(source,url)`라 재크롤링해도 같은 행을 갱신한다. 백테스팅+실매매, 추후 LLM 매매판단용. 두 경로가 같은 id 로 들어온다 — `daily_news`(하이라이트 피드, 최신 수십 건)와 `daily_toss_company_news`(종목별 피드, 2023-03-16~). 후자는 **이미 있는 id 를 건너뛴다**(토스가 고친 기사는 createdAt 이 바뀌어 PK 로는 두 행이 된다 — 먼저 본 판을 남긴다). 종목별 피드 기사는 `content` 가 NULL(피드는 본문을 안 준다) |
+| `news_articles` | krx-news-client(pip)로 수집한 뉴스(토스만 — 토스 차단으로 2026-10-29 가 마지막, 2026-12-07 두 수집 경로를 껐다). PK `(id, published_at)` — `id`=`make_article_id(source,url)`라 재크롤링해도 같은 행을 갱신한다. 백테스팅+실매매, 추후 LLM 매매판단용. 두 경로가 같은 id 로 들어온다 — `daily_news`(하이라이트 피드, 최신 수십 건)와 `daily_toss_company_news`(종목별 피드, 2023-03-16~). 후자는 **이미 있는 id 를 건너뛴다**(토스가 고친 기사는 createdAt 이 바뀌어 PK 로는 두 행이 된다 — 먼저 본 판을 남긴다). 종목별 피드 기사는 `content` 가 NULL(피드는 본문을 안 준다) |
 
 ### 2026-09-14 KRX 애프터마켓 — 일봉·수급은 정규장 값이 아니다
 

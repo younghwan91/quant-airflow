@@ -11,7 +11,7 @@ New here? Start with the [README](../README.en.md).
 
 ## What It Collects
 
-23 Airflow (LocalExecutor) DAGs, 21 of which run on schedule. Every collector performs a `(code, date)` upsert—making re-runs idempotent—and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
+23 Airflow (LocalExecutor) DAGs, 20 of which run on schedule. Every collector performs a `(code, date)` upsert—making re-runs idempotent—and tags each row with `source` (`kiwoom`/`naver`/`krx`/`dart`).
 
 | Domain | Source | Tables | DAG |
 |---|---|---|---|
@@ -25,12 +25,12 @@ New here? Start with the [README](../README.en.md).
 | Earnings filing receipt dates (preliminary & periodic) | DART | `earnings_disclosures` | `daily_dart_filing_dates` weekdays 20:10 (last 14 days) |
 | Delisted stock restoration | KRX · Naver · DART | `delisted_stocks` · `daily_bars` (`source='naver'`) | `weekly_delisted_stocks` Sat 10:05 |
 | Consensus · Broker research reports | Naver | `consensus` · `naver_research_reports` | `daily_consensus` Weekdays 17:00 · `daily_naver_research` Daily 05:40 |
-| News & disclosures + LLM judgment | Toss Securities · DART | `news_articles` · `news_company_feed` · `news_judgments` | `premarket_news_judgment` Weekdays 08:45 · `daily_news` 10:05/16:05 · `daily_toss_company_news` 17:10 |
+| Disclosures + LLM judgment (Toss news off since 2026-12-07) | DART | `disclosures` · `news_judgments` | `premarket_news_judgment` Weekdays 08:45 · `daily_news` 10:05/16:05 |
 | Index inclusion/exclusion notices | KRX | `index_notices` · `index_changes` · `index_constituents` | `daily_index_notices` Weekdays 18:30 |
 | History depth maintenance | Kiwoom | Sector index · Short selling · Credit | `weekly_history_backfill` Sun 11:00 |
 | Previous-day failure catch-up | Kiwoom | — | `daily_collection_catchup` Weekdays 10:05 |
 
-Two disabled DAGs: `daily_sharadar` (US equities, see below) and `daily_krx_shares` (manual-only because the KRX source is behind a login wall). All times are KST. API calls and parsing live in [kiwoom-client](https://github.com/younghwan91/kiwoom-client), [krx-fundamentals-client](https://github.com/younghwan91/krx-fundamentals-client), and [krx-news-client](https://github.com/younghwan91/krx-news-client); `collectors/` in this repo only assembles and loads. `shares_original_filing` does not yet have a scheduled DAG and is populated manually.
+Three disabled DAGs: `daily_sharadar` (US equities, see below), `daily_krx_shares` (manual-only because the KRX source is behind a login wall) and `daily_toss_company_news` (turned off 2026-12-07; Toss has blocked non-browser requests since 2026-10-30 and we do not work around it). All times are KST. API calls and parsing live in [kiwoom-client](https://github.com/younghwan91/kiwoom-client), [krx-fundamentals-client](https://github.com/younghwan91/krx-fundamentals-client), and [krx-news-client](https://github.com/younghwan91/krx-news-client); `collectors/` in this repo only assembles and loads. `shares_original_filing` does not yet have a scheduled DAG and is populated manually.
 
 **US equities (Sharadar) are paused.** Following subscription cancellation on 2026-09-14, `daily_sharadar` has `schedule=None` and the DuckDB store remains frozen at the 09-11 build. The bulk snapshot → rebuild → validate → `os.replace` publish design is preserved in [`docs/sharadar.md`](sharadar.md).
 
@@ -65,17 +65,16 @@ flowchart LR
         DART["DART Earnings & Filings<br/>krx-fundamentals-client"]
         KRXM["KRX<br/>Delisting Master · Index Notices"]
         NAVER["Naver<br/>Consensus · Reports · Delisted Bars"]
-        TOSS["Toss Securities News<br/>krx-news-client"]
     end
 
     subgraph KR["Korea Pipeline — Direct DB Upsert"]
         COL["daily_collection<br/>Daily Bars + Flow + Sector Index"]
         FIN["daily_finalize<br/>Finalize Re-fetch → Quality Checks"]
-        NEWSCOL["collect_toss_news<br/>collect_dart_disclosures"]
+        NEWSCOL["collect_dart_disclosures"]
         JUDGE["judge_news<br/>(news_judge, LLM Batch)"]
         EARN["daily_earnings /<br/>earnings_backfill"]
         CONS["daily_consensus /<br/>daily_naver_research"]
-        DELIST["weekly_delisted_stocks<br/>collect→backfill_bars→<br/>backfill_shares→backfill_flow"]
+        DELIST["weekly_delisted_stocks<br/>collect→backfill_bars→<br/>backfill_shares"]
         ADJ["weekly_price_adjust<br/>(Sensor: wait for backfill_delisted_bars then rebuild)"]
     end
 
@@ -83,7 +82,6 @@ flowchart LR
 
     KIWOOM --> COL --> TS
     KIWOOM --> FIN --> TS
-    TOSS --> NEWSCOL
     DART --> NEWSCOL
     NEWSCOL --> JUDGE --> TS
     DART --> EARN --> TS

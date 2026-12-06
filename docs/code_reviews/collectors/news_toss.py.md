@@ -6,8 +6,8 @@
 
 - **역할**: krx-news-client `TossScraper.scrape_news()` 로 토스증권 하이라이트 피드(ALL_HIGHLIGHT·HOT·SOARING_STOCK, 최신 수십 건, 페이지 없음)를 받아
   `news_articles`(PK `(id, published_at)`)와 `news_article_tickers`(`(article_id, ticker)`)에 upsert 한다.
-- **호출자**: `dags/premarket_news_judgment.py`(평일 08:45 KST)·`dags/daily_news.py`(평일 10:05·16:05) 의 `collect_toss_news`. 뒤 태스크 `news_judge` 가 판정 대상으로 읽는다.
-- **운영 상태**: **2026-10-30 부터 토스가 비브라우저 요청을 차단**(400 `invalid-client-state`). krx-news-client 0.6.0+ 가 `TossBlockedError` 를 올려 이 태스크는 매번 실패한다.
+- **호출자**: 없음 — **2026-12-07 `premarket_news_judgment`·`daily_news` 에서 `collect_toss_news` 를 뺐다(#62, 휴면)**. 그 전엔 두 DAG(평일 08:45·10:05·16:05)의 `collect_toss_news`. 뒤 태스크 `news_judge` 가 판정 대상으로 읽는다.
+- **운영 상태**: **2026-10-30 부터 토스가 비브라우저 요청을 차단**(400 `invalid-client-state`). krx-news-client 0.6.0+ 가 `TossBlockedError` 를 올려 이 태스크는 매번 실패했다 — 그래서 #62 에서 태스크를 뺐다.
   이 레포는 차단을 우회하지 않는다(헬스체크로 드러냄, quant-airflow #43). `daily_news` 의 `news_judge` 는 `trigger_rule="all_done"` 이라 공시 판정은 계속 돈다.
 
 ## 2. 인터페이스
@@ -77,7 +77,7 @@
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Info(운영) | 2026-10-30~ 토스 차단으로 매 실행 실패 — 의도된 상태(우회 금지) | krx-news-client `TossBlockedError`, AUDIT 운영 점검 | 18285dc 기준 그대로. 헬스체크가 드러낸다(#43) |
+| Info(운영) | 2026-10-30~ 토스 차단으로 매 실행 실패 — 의도된 상태(우회 금지) | krx-news-client `TossBlockedError`, AUDIT 운영 점검 | **해결(#62, 2026-12-07)**: 태스크 제거, 모듈은 휴면으로 남김 |
 | Low | 재수집 DO UPDATE 가 `collected_at`·`category`·`content` 를 덮는다 — 종목별 피드(`news_toss_company`)가 먼저 넣은 기사(`collected_at` = 처음 본 시각, `content` NULL, `category='stock'`)를 하이라이트 피드가 다시 보면 `collected_at` 이 나중 시각으로 바뀐다. "언제 알았나" 가 늦어지는 쪽(lookahead 아님)이지만 첫 관측 시각을 잃는다 | `storage._upsert` DO UPDATE(PK 밖 전 컬럼), `_NEWS_ARTICLE_COLS` | **신규**. 첫 관측이 필요한 소비자(news_company_feed 의 `first_seen_at` 이 따로 있다)는 그쪽을 써야 한다. 고치려면 `collected_at` 을 갱신 컬럼에서 빼는 전용 upsert |
 | Low | 피드 3개 중 일부 실패는 성공으로 끝난다 — 하이라이트 일부만 저장 | 라이브러리가 피드별 예외를 삼킴, `collect` 는 전부 0 일 때만 예외 | 신규(문서화). 피드별 건수를 라이브러리가 돌려주면 피드 0건 경고를 붙일 수 있다 |
 

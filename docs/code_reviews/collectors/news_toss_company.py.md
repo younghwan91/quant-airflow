@@ -7,7 +7,7 @@
 - **역할**: 토스 종목별 뉴스 피드 `wts-info-api.tossinvest.com/api/v2/news/companies/{code}`(과거로 페이지, 최대 100쪽·1만 건)를 거래대금 상위 300 유니버스에 대해 받아
   `news_articles`(기사 본체, 이미 있는 id 는 건너뜀)·`news_company_feed`(`(article_id, code)` 쌍 + 처음 본 시각)·`news_company_feed_fetches`(종목별 수집 원장)에 둔다(migration 015).
   `--import-archive` 는 daytrade-it 이 파일로 쌓은 아카이브(2023-03-16~)를 1회 이전한다.
-- **호출자**: `dags/daily_toss_company_news.py`(평일 17:10 KST, 인자 `--db` 만).
+- **호출자**: `dags/daily_toss_company_news.py`(인자 `--db` 만) — **2026-12-07 `schedule=None` 으로 꺼졌다(#62, 휴면)**, 옛 평일 17:10 KST.
 - **운영 상태**: **2026-10-30 부터 토스 차단**(400 `invalid-client-state`). 첫 종목에서 `TossBlockedError` → 원장에 `failed` 한 줄 → 예외로 태스크 실패. 우회하지 않는다.
   차단이 풀리면 다음 실행은 "실패 없던 마지막 런의 날짜"(10-29 무렵)부터 다시 받는다.
 
@@ -128,7 +128,7 @@
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Info(운영) | 2026-10-30~ 차단으로 매 실행 실패, 원장에 `failed` 가 하루 한 줄씩 쌓인다 — 설계대로 | `Fetcher.page` 의 `TossBlockedError`, `collect` 의 `blocked` 처리 | 우회 금지. 차단이 풀리면 첫 실행 창이 5주+ 가 된다(아래) |
+| Info(운영) | 2026-10-30~ 차단으로 매 실행 실패, 원장에 `failed` 가 하루 한 줄씩 쌓인다 — 설계대로 | `Fetcher.page` 의 `TossBlockedError`, `collect` 의 `blocked` 처리 | **해결(#62, 2026-12-07)**: DAG 를 꺼 원장도 더 안 쌓인다. 우회 금지. 차단이 풀리면 첫 실행 창이 5주+ 가 된다(아래) |
 | Low | 차단이 길어질수록 재개 첫 실행의 창이 커진다 — `since` 가 10-29 무렵에 고정돼, 재개 시 유니버스 합집합(수백 종목 × 최대 100쪽 × 1.2초)이 커지고 대형주는 1만 건 한계(`page_cap`)에 닿아 창 앞부분이 빈다. `page_cap` 은 실패가 아니라 다음 실행이 메우지 않는다 | `collect` 의 `since = ... last_clean_run_day(con)`, `Fetcher.code` 의 `page_cap` | **신규**(재개 시 주의 사항). 재개 때 `--since` 를 나눠 수동으로 돌리거나, `page_cap` 코드의 `oldest_at > since_at` 이면 경고 |
 | Low | `trade_value_rows` 가 `daily_bars_adjusted` 에 의존 — swing-it `price_adjust` 가 14일 넘게 멈추면 이 수집기도 `RuntimeError` 로 멈춘다(DAG 간 결합이 코드에만 있다) | `trade_value_rows`·`universes` | 신규(문서화). `daily_bars`(같은 `trade_value` 단위)로 바꾸면 결합이 풀리지만 daytrade-it 크론 규칙과 맞춰야 한다 |
 | Info | 유니버스가 069500 을 상위 300 안에서 뺀 뒤 299 가 될 수 있다 | `select_universe` | 의도(크론과 동일) |

@@ -14,7 +14,7 @@ TimescaleDB → 읽는 레포)와 시간표·호출 관계·외부 의존을 한
  ─────────────                 ─────────────────────────          ───────                                  ────                     ──────
  키움 REST ───────────────────▶ kiwoom-client ───────┐
  DART OpenAPI ────────────────▶ krx-fundamentals-client ┤
- 토스증권 뉴스·DART 공시 ─────▶ krx-news-client ──────┤
+ DART 공시(토스 뉴스 12-07 끔) ▶ krx-news-client ──────┤
  네이버(siseJson·m.stock·컨센서스) ─(collectors 가 직접)┤
  KRX(폐지 위젯·지수 공지) ────(collectors 가 직접)──┤
  wiseindex(WICS) ────────────(collectors 가 직접)──┤
@@ -99,12 +99,12 @@ unpause 하므로 끄는 상태는 `schedule=None` 으로 코드에 둔다(`CLAU
 |---|---|---|---|---|---|
 | 05:40 | 매일 | `daily_naver_research` | `collectors.naver_mstock research-daily --days 10` | `naver_research_reports` | |
 | 06:30 | 화~토 | `daily_finalize` | `sector_index --days 3` → `combined --daily-days 3 --sd-days 3` → `swing_it.price_adjust --rebuild-db` → `data_checks`(retries 0, `trigger_rule=all_done`, 10분 제한) | `sector_index`·`daily_bars`·`supply_demand`·`daily_bars_adjusted`(검사는 읽기 전용) | ● |
-| 08:45 | 평일 | `premarket_news_judgment` | [`news_toss`, `news_dart`] → `news_judge` | `news_articles`·`news_article_tickers`·`disclosures`·`news_judgments`·`news_judge_batches` | |
+| 08:45 | 평일 | `premarket_news_judgment` | `news_dart` → `news_judge`(`all_done`; `news_toss` 는 2026-12-07 제거, 토스 차단) | `disclosures`·`news_judgments`·`news_judge_batches` | |
 | 10:00 | 화~토 | `daily_short_credit` | `short_credit --market all --prod --days 10` | `short_selling`·`credit_balance` | ● |
 | 10:00 | 일 | `earnings_backfill` | `dart_earnings --db-table --multi-batch --all-codes --from-year 2016 --knowledge-date avail`(retries 2, 30분) | `earnings` | |
 | 10:05 | 평일 | `daily_collection_catchup` | `combined --market all --prod --update` | `daily_bars`·`supply_demand`·`stocks` | ● |
-| 10:05·16:05 | 평일 | `daily_news` | [`news_toss`, `news_dart`] → `news_judge`(`all_done`) | `premarket_news_judgment` 과 같다 | |
-| 10:05 | 토 | `weekly_delisted_stocks` | `krx_delisted` → `naver_delisted_bars` → `dart_shares` → `naver_supply_demand`(뒤 셋 retries 1, 20분) | `delisted_stocks`·`daily_bars`(`source='naver'`)·`shares_outstanding_history`·`supply_demand`(`source='naver'`)·`backfill_markers` | |
+| 10:05·16:05 | 평일 | `daily_news` | `news_dart` → `news_judge`(`all_done`; `news_toss` 는 2026-12-07 제거) | `premarket_news_judgment` 과 같다 | |
+| 10:05 | 토 | `weekly_delisted_stocks` | `krx_delisted` → `naver_delisted_bars` → `dart_shares`(뒤 둘 retries 1, 20분; `naver_supply_demand` 는 2026-12-07 제거 — `frgn.naver` 소멸) | `delisted_stocks`·`daily_bars`(`source='naver'`)·`shares_outstanding_history`·`backfill_markers` | |
 | 10:10 | 화 | `weekly_listed_shares` | `listed_shares --market all --prod` | `shares_outstanding_history`(`source='kiwoom'`) | ● |
 | 10:20 | 매월 1일 | `monthly_listed_shares_backfill` | `dart_shares --listed --from-year 2016 --to-year 2025` | `shares_outstanding_history`(`source='dart'`)·`backfill_markers` | |
 | 10:40 | 토 | `weekly_price_adjust` | 센서 `wait_for_delisted_bars` → `swing_it.price_adjust --rebuild-db` | `daily_bars_adjusted` | |
@@ -113,13 +113,13 @@ unpause 하므로 끄는 상태는 `schedule=None` 으로 코드에 둔다(`CLAU
 | 16:00 | 평일 | `daily_earnings` | `dart_earnings --db-table --multi-batch --all-codes --recent-quarters 2 --corrections-days 45` | `earnings` | |
 | 16:55 | 평일 | `daily_price_adjust` | 센서 `wait_for_daily_bars` → `swing_it.price_adjust --rebuild-db` | `daily_bars_adjusted` | |
 | 17:00 | 평일 | `daily_consensus` | `naver_consensus --db-table` + 월 `--all-codes` / 화~금 `--covered-days 90` | `consensus` | |
-| 17:10 | 평일 | `daily_toss_company_news` | `news_toss_company` | `news_articles`·`news_company_feed`·`news_company_feed_fetches` | |
 | 18:25 | 화 | `weekly_wics` | `wics --since 2026-10-01` | `wics_membership` | |
 | 18:30 | 평일 | `daily_index_notices` | `krx_index_changes` | `index_notices`·`index_changes`·`index_constituents` | |
 | 19:00 | 평일 | `daily_bars_raw` | `daily_bars --raw --days 5` → ETF `--raw --days 5 --codes 278530,069500,229200` → ETF `--days 15 --codes …` | `daily_bars_raw`·`corporate_actions`·`daily_bars`(ETF) | ● |
 | 20:10 | 평일 | `daily_dart_filing_dates` | `dart_filing_dates --recent-days 14 --max-calls 400` | `earnings_disclosures` | |
 | — | 꺼짐 | `daily_sharadar` | `sharadar_bulk --raw-dir …` → `sharadar_build --raw-dir … --store …`(옛 크론 `30 17 * * 2-6`) | DuckDB `/opt/us-data/us_micro.duckdb`(Postgres 아님) | |
 | — | 꺼짐 | `daily_krx_shares` | `krx_shares --date <오늘>`(수동 전용, KRX 로그인 벽) | `shares_outstanding_history`(`source='krx'`) | |
+| — | 꺼짐 | `daily_toss_company_news` | `news_toss_company`(옛 평일 17:10, 2026-12-07 끔 — 토스 차단, #62) | `news_articles`·`news_company_feed`·`news_company_feed_fetches` | |
 
 근거: 각 `dags/<dag_id>.py` 의 `schedule`·태스크 본문. 쓰는 테이블은 각 DAG docstring 과 `docs/guide.md` 수집 표,
 `docs/schema.md` 테이블 설명에서 옮겼다. `corporate_actions` 는 "일봉 백필·`daily_bars_raw` DAG 가 채운다"
@@ -165,7 +165,7 @@ scalp-it 크론도 같은 키를 쓴다 — 시각을 정할 땐 다른 레포 `
 10:10 listed_shares(키움, 화) · 10:20 monthly shares(1일) · 10:40 price_adjust(토, 센서) · 11:00 history_backfill(키움, 일)
 11:35 health_check(크론)
 16:00 daily_collection(키움, ~16:50) · daily_earnings ─ 16:05 daily_news ─ 16:15 ticks 백업(크론)
-16:55 price_adjust(센서 → collect_both) ─ 17:00 consensus ─ 17:10 toss_company_news
+16:55 price_adjust(센서 → collect_both) ─ 17:00 consensus
 18:10 health_check(크론) ─ 18:25 wics(화) ─ 18:30 index_notices
 19:00 daily_bars_raw(키움, ~19:50) · 백업(크론) ─ 20:10 dart_filing_dates
 ```
@@ -185,12 +185,12 @@ DAG → 수집기 모듈 → 외부 의존(직접 import 는 DAG 의 `python -m`
 | `collectors.dart_shares` | `weekly_delisted_stocks`·`monthly_listed_shares_backfill` | DART stockTotqySttus |
 | `collectors.dart_filing_dates` | `daily_dart_filing_dates` | DART 공시 목록 |
 | `collectors.news_dart` | `daily_news`·`premarket_news_judgment` | DART 공시 / krx-news-client |
-| `collectors.news_toss` | 〃 | 토스 하이라이트 피드 / krx-news-client |
-| `collectors.news_toss_company` | `daily_toss_company_news` | 토스 종목별 피드 / krx-news-client |
+| `collectors.news_toss` | 없음(휴면, 2026-12-07 태스크 제거) | 토스 하이라이트 피드 / krx-news-client |
+| `collectors.news_toss_company` | `daily_toss_company_news`(꺼짐) | 토스 종목별 피드 / krx-news-client |
 | `collectors.news_judge` | `daily_news`·`premarket_news_judgment` | Anthropic Message Batches(`claude-haiku-5-5`) / anthropic |
 | `collectors.krx_delisted` | `weekly_delisted_stocks` | KRX `finder_listdelisu`(무로그인) |
 | `collectors.naver_delisted_bars` | 〃 | 네이버 siseJson |
-| `collectors.naver_supply_demand` | 〃 | 네이버(기관·외국인만) |
+| `collectors.naver_supply_demand` | 없음(휴면, 2026-12-07 태스크 제거) | 네이버 `frgn.naver`(기관·외국인만) — stock.naver.com 으로 302, 사라짐 |
 | `collectors.naver_consensus` | `daily_consensus` | 네이버 금융(FnGuide) |
 | `collectors.naver_mstock` | `daily_naver_research` | 네이버 m.stock `/api/research/company` |
 | `collectors.wics` | `weekly_wics` | wiseindex |
@@ -219,7 +219,7 @@ DB 를 직접 쓰지 않는 보조 스크립트: `scripts/demo_survivorship.py`(
 |---|---|---|---|
 | 키움 REST | kiwoom-client 가 감싼다(실서버 `--prod`, 기본은 모의) | 앱키·시크릿 → 토큰. **앱키당 1세션** — 뒤 로그인이 앞 토큰 무효화(`8005`) | TR 별 레이트리밋 버킷, 수집기 기본 `--rate 0.9` req/s·`max_retries=5`(`kiwoom_cli.py`). 폐지 코드엔 `return_code=0` 빈 응답. 공매도 ~336일·신용 ~100일·업종지수 ~600거래일 깊이(`weekly_history_backfill.py`) |
 | DART OpenAPI | opendart.fss.or.kr — fnlttSinglAcnt·fnlttMultiAcnt·stockTotqySttus·list.json | API 키(`DART_API_KEY`, 보조 `_2.._4`) | 키당 **일 20,000콜**, 한도 오류 `020` 이면 다음 키로 로테이션(`.env.example`, `collectors/config.py`). `--multi-batch` 는 100종목 묶음 |
-| 토스증권 뉴스 | krx-news-client 가 감싼다 | 없음(공개) — **2026-10-30 부터 비브라우저 요청 차단(400 `invalid-client-state`), 우회하지 않는다** | 하이라이트 피드 최신 50+20+10건, 페이지네이션 없음(`dags/daily_news.py`). 종목별 피드는 1만 건 상한(`docs/schema.md`) |
+| 토스증권 뉴스 | krx-news-client 가 감싼다 | 없음(공개) — **2026-10-30 부터 비브라우저 요청 차단(400 `invalid-client-state`), 우회하지 않는다 — 2026-12-07 수집을 껐다(#62)** | 하이라이트 피드 최신 50+20+10건, 페이지네이션 없음(`dags/daily_news.py`). 종목별 피드는 1만 건 상한(`docs/schema.md`) |
 | 네이버 | siseJson(일봉)·m.stock API(리포트·투자자)·금융 컨센서스 | 없음 | 컨센서스 `base_date` 는 전 영업일(`daily_consensus.py`) |
 | KRX | `finder_listdelisu`(폐지 위젯), index.krx.co.kr 공지, MDCSTAT(막힘) | 위젯·공지 무로그인, MDCSTAT 로그인 필요 | 공지 목록 ~75쪽 × 0.4초(`daily_index_notices.py`) |
 | wiseindex | WICS 섹터·중분류·WI26 | 없음 | 스냅숏 ≈ 30초(`weekly_wics.py`) |
@@ -299,7 +299,7 @@ DB 서비스가 없어 `airflow-init` 이 `pg_isready` 로 기다린다. 사본�
 | 위치 | 적힌 것 | 실제 |
 |---|---|---|
 | `dags/earnings_backfill.py` docstring | "월 1회(매월 1일 10:00)" | `schedule="0 10 * * 0"`(매주 일 10:00) — 데코레이터 주석·`docs/guide.md` 와는 맞다 |
-| `README`·`docs/guide` (한·영) | DAG 22개, 20개 스케줄 | 23개·21개 — `daily_dart_filing_dates` 가 개수에 안 들어갔다(2026-12-06 고침) |
+| `README`·`docs/guide` (한·영) | DAG 22개, 20개 스케줄 | 23개·21개 — `daily_dart_filing_dates` 가 개수에 안 들어갔다(2026-12-06 고침). 2026-12-07 `daily_toss_company_news` 를 끄면서 23개·20개 |
 | `docs/operations.md` "저장소 구조" | `dags/` 17개 DAG, `sql/migrations/` 001~013 | 23개, 039 까지(`docs/schema.md`) |
 | `docker/Dockerfile` 머리말 | swing-it 을 쓰는 DAG 1개(`weekly_price_adjust`) | 셋(`daily_price_adjust`·`daily_finalize` 포함) |
 | 센서 주석 | PARALLELISM 3 | compose 5 |
