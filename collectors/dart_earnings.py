@@ -36,7 +36,7 @@ from typing import Any
 import pandas as pd
 from krx_fundamentals_client import DartQuotaExceededError, DartScraper, FinancialStatement, ReportType
 
-from .config import DART_KEY_ENV_VARS
+from .settings import DartSettings
 from .storage import universe_query
 
 # reprt_code: Q1, half-year(=Q2 cumulative), Q3, annual.
@@ -139,7 +139,7 @@ def collect_keys() -> list[str]:
     Returns:
         ``DART_KEY_ENV_VARS`` 순서로 값이 있는 키 리스트(없으면 빈 리스트).
     """
-    return [v for v in (os.environ.get(n) for n in DART_KEY_ENV_VARS) if v]
+    return list(DartSettings.from_env(os.environ).api_keys)
 
 
 async def _load_corp_map_with_rotation(

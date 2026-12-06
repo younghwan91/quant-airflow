@@ -22,6 +22,9 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from .schemas import StockRecord, SweepStats
+from .settings import LIMITS
+
 _PG_PREFIXES = ("postgresql://", "postgres://")
 
 # ka10059 (투자자기관별종목별) net-buy fields → DB columns.
@@ -742,7 +745,7 @@ def universe_query(*, all_codes: bool, top_n: int) -> tuple[str, dict]:
 
 #: 한 INSERT 문에 담을 최대 행 수. execute_values 는 페이지 하나를 통째로 하나의
 #: SQL 문자열로 mogrify 하므로, 이 값이 곧 클라이언트 메모리의 상한이다.
-_UPSERT_PAGE_SIZE = 1000
+_UPSERT_PAGE_SIZE = LIMITS.storage.upsert_page_size  # 1000
 
 
 def _upsert(
@@ -949,7 +952,7 @@ def days_ago(days: int) -> str:
     return date_days_ago(days) if days > 0 else ""
 
 
-def progress_line(i: int, total: int, started: float, stats: dict[str, int], detail: str) -> str:
+def progress_line(i: int, total: int, started: float, stats: SweepStats, detail: str) -> str:
     """전종목 스윕의 진행 로그 한 줄 — ``[i/n] done= skip= fail= | detail | 속도 | ETA``.
 
     여섯 콜렉터가 같은 elapsed/rate/ETA 산술을 한 벌씩 들고 있었고 다른 건 가운데
@@ -975,7 +978,7 @@ def progress_line(i: int, total: int, started: float, stats: dict[str, int], det
 _STOCKS_COLS = ["code", "name", "market", "sector", "kind"]
 
 
-def upsert_stocks(con: Any, stocks: list[dict]) -> int:
+def upsert_stocks(con: Any, stocks: list[StockRecord]) -> int:
     """Insert/replace stock master rows. Returns the number written.
 
     Args:

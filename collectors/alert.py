@@ -39,20 +39,22 @@ from pathlib import Path
 
 try:
     from .config import mask_secrets
+    from .settings import LIMITS, AlertSettings
 except ImportError:  # `python3 collectors/alert.py` 로 직접 실행 — 패키지 컨텍스트가 없다
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from collectors.config import mask_secrets
+    from collectors.settings import LIMITS, AlertSettings
 
 #: Discord ``content`` 는 2,000자. 본문 상한은 이 값과 "2,000 - 제목 줄 - 펜스" 중 작은
 #: 쪽이다 — 고정 1,800 만 믿으면 긴 제목에서 닫는 펜스가 잘려 나간다.
-BODY_LIMIT = 1800
+BODY_LIMIT = LIMITS.alert.body_limit  # 1800
 #: 제목 상한. Airflow 예외를 제목에 넣는 호출자는 없지만, 제목이 길어지면 본문 예산이
 #: 0 아래로 떨어지므로 못박는다.
-TITLE_LIMIT = 200
+TITLE_LIMIT = LIMITS.alert.title_limit  # 200
 #: Airflow 예외 문자열 상한 — 트레이스백 전체는 태스크 로그에 있다.
-EXC_LIMIT = 300
-_DISCORD_LIMIT = 2000
-_TIMEOUT_SEC = 10
+EXC_LIMIT = LIMITS.alert.exc_limit  # 300
+_DISCORD_LIMIT = LIMITS.alert.discord_limit  # 2000
+_TIMEOUT_SEC = LIMITS.alert.timeout_sec  # 10
 _CUT_NOTE = "\n…(잘림, 전체는 로그)"
 _FENCE_OPEN, _FENCE_CLOSE = "\n```\n", "\n```"
 
@@ -69,7 +71,7 @@ def _host() -> str:
     Returns:
         ``ALERT_HOST`` 값, 없으면 ``socket.gethostname()``.
     """
-    return os.environ.get("ALERT_HOST") or socket.gethostname()
+    return AlertSettings.from_env(os.environ).host or socket.gethostname()
 
 
 def format_message(level: str, title: str, body: str = "", *, host: str | None = None) -> str:
@@ -139,7 +141,7 @@ def _log_path() -> Path:
     Returns:
         ``ALERT_LOG`` 값, 없으면 ``~/logs/quant-airflow/alerts.log``.
     """
-    return Path(os.environ.get("ALERT_LOG") or Path.home() / "logs" / "quant-airflow" / "alerts.log")
+    return Path(AlertSettings.from_env(os.environ).log or Path.home() / "logs" / "quant-airflow" / "alerts.log")
 
 
 def _append_log(level: str, title: str, body: str) -> None:
@@ -178,7 +180,7 @@ def notify(level: str, title: str, body: str = "") -> bool:
     try:
         _append_log(level, title, body)
         message = format_message(level, title, body)
-        url = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
+        url = AlertSettings.from_env(os.environ).webhook_url
         if not url:
             print(f"[alert.py] logged-only {level}: {mask_secrets(title)}", flush=True)
             return False

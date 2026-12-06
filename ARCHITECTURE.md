@@ -289,6 +289,11 @@ DB 서비스가 없어 `airflow-init` 이 `pg_isready` 로 기다린다. 사본�
 
 `.env` 키 이름은 다른 레포 크론이 그대로 읽으므로 바꾸거나 지우지 않는다(`CLAUDE.md` §7).
 
+코드에서 읽는 쪽의 정본은 `collectors/settings.py` 다. 거기에 `TimescaleSettings`·`KiwoomSettings`·`DartSettings`·
+`AnthropicSettings`·`AlertSettings` 등 묶음별 `from_env()` 가 있고, 운영 상수(실패율 문턱·키움 속도·알림 길이·LLM 배치 대기)는
+`LIMITS` 에 있다. dict·행 모양은 `collectors/schemas.py` 에 있다. 옛 위치 → 새 필드 표와 아직 옮기지 않은 곳은
+`docs/design/typed-config.md` 에 있다.
+
 ## 6. 문서와 코드가 어긋난 곳 (2026-12-06 기준)
 
 | 위치 | 적힌 것 | 실제 |

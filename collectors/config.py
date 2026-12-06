@@ -11,21 +11,15 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .settings import DART_KEY_ENV_VARS as DART_KEY_ENV_VARS  # 재수출 — dags/_common·테스트가 여기서 import
+from .settings import KiwoomSettings
+
 if TYPE_CHECKING:  # 런타임 import 는 make_api 안에서 — 아래 주석 참고.
     from kiwoom_client import KiwoomAPI
 
 
-#: DART API 키를 담는 환경변수 이름들 — **우선순위 순서**다.
-#: 키마다 하루 20,000콜 한도가 따로 붙으므로, 앞 키가 020(한도)을 맞으면 다음
-#: 키로 넘어간다. ``collectors.dart_earnings.collect_keys`` 가 subprocess 안에서
-#: 이 이름들을 읽고, ``dags/_common.dart_env`` 가 Airflow Variables 에서 꺼내
-#: 같은 이름으로 주입한다 — **두 쪽이 한 쌍이라 목록이 갈라지면 조용히 도달하지
-#: 않는다.** 실제로 그런 상태였다: 주입 쪽이 _2 까지만 알아서 3번 키가 콜렉터에
-#: 영원히 닿지 않았고, 한도가 60,000/일이 아니라 40,000/일이었다. 그래서 목록은
-#: 여기 하나뿐이다.
-DART_KEY_ENV_VARS: tuple[str, ...] = (
-    "DART_API_KEY", "DART_API_KEY_2", "DART_API_KEY_3", "DART_API_KEY_4",
-)
+# DART API 키 환경변수 이름 목록(DART_KEY_ENV_VARS)의 정본과 그 이유(갈라졌던 사고)는
+# collectors/settings.py 로 옮겼다. 위 import 는 같은 튜플 객체를 다시 내보낸다.
 
 
 def repo_root() -> Path:
@@ -53,8 +47,9 @@ def load_keys(env_path: str | Path | None = None) -> tuple[str, str]:
     Raises:
         RuntimeError: if either credential is missing.
     """
-    app_key = os.environ.get("KIWOOM_APP_KEY", "")
-    app_secret = os.environ.get("KIWOOM_APP_SECRET", "")
+    env = KiwoomSettings.from_env(os.environ)
+    app_key = env.app_key
+    app_secret = env.app_secret
 
     path = Path(env_path) if env_path else (repo_root() / ".env")
     if (not app_key or not app_secret) and path.exists():

@@ -76,7 +76,7 @@ def test_alert_sh_respects_explicitly_empty_url_over_dotenv(tmp_path):
     fake = tmp_path / "repo"
     (fake / "scripts").mkdir(parents=True)
     (fake / "collectors").mkdir()
-    for name in ("alert.py", "config.py", "__init__.py"):
+    for name in ("alert.py", "config.py", "settings.py", "__init__.py"):
         (fake / "collectors" / name).write_bytes((REPO / "collectors" / name).read_bytes())
     (fake / "scripts" / "alert.sh").write_bytes(ALERT_SH.read_bytes())
     (fake / ".env").write_text('ALERT_WEBHOOK_URL="https://discord.test/real"\n', encoding="utf-8")

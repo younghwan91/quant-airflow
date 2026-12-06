@@ -20,6 +20,8 @@ import argparse
 from typing import Any
 
 from .config import make_api, mask_dsn
+from .schemas import StockRecord, SweepStats
+from .settings import LIMITS
 from .storage import connect, default_db_path, upsert_stocks
 
 
@@ -47,7 +49,7 @@ def add_common_args(
             help="ETF/ETN/리츠/우선주 등 모두 포함 (기본: 보통주만)",
         )
     parser.add_argument(
-        "--rate", type=float, default=0.9,
+        "--rate", type=float, default=LIMITS.kiwoom.rate_per_sec,  # 0.9
         help="TR당 요청 속도(req/s). 긴 전수 수집의 429 방지를 위해 기본 0.9",
     )
     return parser
@@ -66,11 +68,11 @@ def open_session(args: argparse.Namespace) -> tuple[Any, Any]:
         ``(con, api)`` — DB 연결과 키움 API 클라이언트.
     """
     con = connect(args.db)
-    api = make_api(is_mock=not args.prod, rate_limit=args.rate, max_retries=5)
+    api = make_api(is_mock=not args.prod, rate_limit=args.rate, max_retries=LIMITS.kiwoom.max_retries)
     return con, api
 
 
-def build_universe(api: Any, con: Any, args: argparse.Namespace) -> list[dict]:
+def build_universe(api: Any, con: Any, args: argparse.Namespace) -> list[StockRecord]:
     """수집 대상 종목을 정하고 ``stocks`` 마스터에 기록한 뒤 돌려준다.
 
     ``--all-kinds`` 를 안 받는 콜렉터(플래그 자체가 없는 경우)는 항상 보통주만
@@ -106,7 +108,7 @@ def build_universe(api: Any, con: Any, args: argparse.Namespace) -> list[dict]:
     return stocks
 
 
-def print_banner(args: argparse.Namespace, stocks: list[dict], window: str = "") -> None:
+def print_banner(args: argparse.Namespace, stocks: list[StockRecord], window: str = "") -> None:
     """``🔌 서버 | 시장 | 종목 수 | 창`` + ``💾 DSN`` 두 줄.
 
     DSN 은 반드시 :func:`.config.mask_dsn` 을 거친다 — 그대로 찍으면 비밀번호가
@@ -131,10 +133,10 @@ def print_banner(args: argparse.Namespace, stocks: list[dict], window: str = "")
 #: ``sector_index`` 는 0~4건 — 20% 는 정상 런과 거리가 멀다. ETF 3종목 태스크(``daily_bars_raw``
 #: 의 ``--codes``)는 1건만 실패해도 33% 라 빨개지는데, 그건 ETF 셋 중 하나가 통째로 빠진
 #: 것이라 의도한 동작이다(태스크 재시도 1회가 일시 실패를 흡수한다).
-MAX_FAIL_RATIO = 0.2
+MAX_FAIL_RATIO = LIMITS.sweep.max_fail_ratio  # 0.2 — 정본은 collectors/settings.py
 
 
-def sweep_exit_code(stats: dict[str, int], *, max_fail_ratio: float = MAX_FAIL_RATIO) -> int:
+def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO) -> int:
     """키움 스윕(종목·업종별 예외를 ``stats["failed"]`` 로 격리하는 수집기)의 종료코드.
 
     종목별 예외 격리는 하나가 틀려도 나머지를 살리려는 것이지, 전부 틀려도 초록불을 켜려는
