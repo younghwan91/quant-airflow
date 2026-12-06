@@ -1,5 +1,6 @@
 psycopg2-binary>=2.9
-kiwoom-client>=0.4.0
+# 2026-12-07 재빌드 때 핀: CI 가 검증한 버전으로 고정한다(>= 하한이면 재빌드 시점마다 다른 버전이 들어온다).
+kiwoom-client==0.5.0
 # swing-it(/opt/swing-it 마운트)이 선언한 코어. 2026-09-14 price_adjust 가 import 해서 DAG 가 죽은 뒤(operations.md)
 # 이미지에 없던 것을 넣는다. 핀 고정 — swing-it pyproject 의 핀과 같이 올린다.
 krx-quant-core==0.6.2
@@ -11,7 +12,8 @@ krx-quant-core==0.6.2
 # 어떤 코드로 구운 이미지인지도 남는다. 라이브러리를 갱신할 때 SHA를 올린다.
 krx-news-client @ git+https://github.com/younghwan91/krx-news-client.git@f59f83f4d4fef5f020c2c98b3a9cd6dd0df050d5
 # krx-fundamentals-client도 아직 PyPI 미배포 — dart_earnings.py가 DartScraper를 쓴다.
-krx-fundamentals-client @ git+https://github.com/younghwan91/krx-fundamentals-client.git@main
+# @main 대신 2026-12-07 운영 이미지가 쓰던 커밋으로 핀한다(krx-news-client 와 같은 이유 — 위 주석).
+krx-fundamentals-client @ git+https://github.com/younghwan91/krx-fundamentals-client.git@0f2a1ade5a8a457302d704b71bbe8a4500d49bd5
 pandas>=2.0
 # news_judge.py의 LLM 연동 — Claude Haiku 5.5 (공식 anthropic SDK, 2026-10-12 4.5 에서 전환).
 # Gemini에서 전환(2026-09-06, scalp-it 세션 요청으로 가격/효과성 조사 후 결정) —
@@ -28,10 +30,15 @@ anthropic>=1.4.0
 # 끌어온다. 즉 `factor.cli` 하나만 쓰려 해도 패키지 전체가 로드된다(실측:
 # ModuleNotFoundError: matplotlib). opt_portfolio 쪽을 지연 import 로 고치면
 # 여기서 뺄 수 있다.
+#
+# 2026-12-07(AUDIT L-10): Sharadar 구독 해지로 daily_sharadar 가 schedule=None 이라
+# opt_portfolio 만 쓰는 scipy·tenacity·matplotlib·yfinance 는 주석으로 뺐다 — 이 레포는
+# import 하지 않는다(matplotlib 은 scripts/hero_style.py 의 README 그림용, 런타임 아님).
+# daily_sharadar 를 되살릴 때 아래 주석을 함께 푼다. duckdb 는 sharadar_build·테스트가 써서 둔다.
 duckdb>=1.5.5
-scipy>=1.10.0
-tenacity>=9.1.4
+# scipy>=1.10.0
+# tenacity>=9.1.4
 requests>=2.32
-matplotlib>=3.10
-yfinance>=0.2.30
+# matplotlib>=3.10
+# yfinance>=0.2.30
 python-dateutil>=2.8.2
