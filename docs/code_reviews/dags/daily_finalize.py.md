@@ -97,7 +97,7 @@ DSN 을 argv 가 아니라 env 로 넘기는 이 레포 유일한 태스크다(d
 |---|---|---|---|
 | C-01 | Critical(이 DAG 엔 창 계산만) | 06:30 KST 는 UTC 로 전날 — 수집기의 "오늘"·`days_ago` 가 하루 이르다. 지금 창은 T 를 포함해 결과는 맞다 | `combined`·`sector_index` 의 `time.strftime`/`days_ago` |
 | H-01·H-02 | High | `sector_index` exit 0, 빈 유니버스 성공 | `sector_index.main`, `build_universe` |
-| M-03 | Medium | 키움·조정가 태스크 argv 에 DSN(검사 태스크만 env) | `finalize_sector`·`finalize_both`·`rebuild_adjusted` |
+| M-03 | Medium | **부분 해결(#58)**: 키움 두 태스크는 `run_collector` 가 DSN 을 env 로 옮긴다. `rebuild_adjusted`(swing_it.price_adjust)는 센티널을 몰라 argv 에 남는다 — 원래: 키움·조정가 태스크 argv 에 DSN(검사 태스크만 env) | `finalize_sector`·`finalize_both`·`rebuild_adjusted` |
 | 신규 N-03 | Medium | 수집·조정가 태스크에 시간 상한 없음 — `finalize_both` 가 걸리면 08:55 scalp-it 로그인·10:00 키움 DAG 와 겹친다. 검사 태스크만 10분 상한이 있다 | 앞 세 `@task(**DEFAULT_TASK_KW)` |
 | 관찰 | — | 이 DAG 는 `swing_it.price_adjust` 를 하루 두 번(06:30·16:55) + 토요일 10:40 까지 세 번 돌린다. 각 ~5.2GB RSS. 토요일 06:30 과 10:40 사이엔 다른 메모리 사용자가 없어 겹치지 않는다 | `rebuild_adjusted` |
 

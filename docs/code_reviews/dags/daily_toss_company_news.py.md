@@ -57,7 +57,7 @@ python -m collectors.news_toss_company --db <timescale_dsn()>
 |---|---|---|---|
 | 신규 N-04 | Medium | 토스 차단(10-30~)으로 매 평일 최종 실패 → 알림이 상시 켜져 있다. `daily_news`·`premarket_news_judgment` 의 토스 태스크까지 평일 하루 실패 4건 + 헬스체크 경보가 매 실행 울려 새 실패가 묻힌다. 차단이 풀릴 전망이 없으면 `schedule=None`(수집 대상 축소 — §1 승인 사항)으로 끄고 헬스체크 신선도 경보도 같이 정리하는 결정이 필요하다 | `collect_company_news`, `daily_health_check.sh` `report_toss_news_freshness` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 | — | 정보 | docstring 의 "옛 16:30 rlnews 크론을 병행 확인 뒤 지운다" 는 아직 열린 일(메모리 "토스 종목별 뉴스 DB 이전") | 모듈 docstring |
 
 ## 7. 테스트 커버리지

@@ -67,7 +67,7 @@ python -m collectors.naver_consensus --db-table --covered-days 90 --db <timescal
 | H-03 | High | 조회했는데 0행이어도 `DONE rows=0` exit 0, 헬스체크 비대상 | `collectors.naver_consensus.main` |
 | 신규 N-16 | Low | 월요일 판정을 논리 날짜가 아니라 벽시계 `pendulum.now("Asia/Seoul")` 로 한다 — 월요일 런을 화요일 이후 Clear 로 다시 돌리면 `--covered-days 90` 경로를 타 그 주 전종목 스윕(신규 커버리지 탐지)이 빠진다. `data_interval_end` 기준(`get_current_context()["data_interval_end"].in_tz("Asia/Seoul")`)이면 재실행에도 같은 결정이 나온다. 월요일 공휴일에도 스윕은 돈다(무해) | `collect_consensus` `is_monday` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 네이버 응답이 걸리면 무한 running, 다음 런 차단 | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 | — | 정보 | docstring 의 "스택 가동 시간을 줄인다" 는 가동 창 시절 근거다(24/7 전환 뒤 의미 없음). 시각 선택 자체는 여전히 무해하다 | 모듈 docstring |
 
 ## 7. 테스트 커버리지

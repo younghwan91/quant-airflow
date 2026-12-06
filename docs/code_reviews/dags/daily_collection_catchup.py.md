@@ -65,7 +65,7 @@ python -m collectors.combined --market all --prod --rate 0.9 --update --db <time
 |---|---|---|---|
 | C-01 | Critical(이 DAG 엔 낮음) | 컨테이너 UTC 시계 — `_market_latest_date` 의 시각 비교가 수동 실행 시각에 따라 틀린다 | `collectors.daily_bars._market_latest_date` |
 | H-02 | High | 0종목 유니버스가 성공 | `kiwoom_cli.build_universe`, `combined.main` |
-| M-03 | Medium | argv 에 DSN | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | `"--db", timescale_dsn()` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 걸리면 다음 키움 시각(16:00 `daily_collection`)과 겹친다 | `@task(**DEFAULT_TASK_KW)` |
 | 신규 N-07 | Low(확인 필요) | 10:00 `daily_short_credit` 세션 중 로그인 | 스케줄 `5 10 * * 1-5` |
 | 신규 N-13 | Low | 주석 "컨테이너 기동(10:00) 직후" 는 24/7 전환 전 문장 | `schedule` 주석 |

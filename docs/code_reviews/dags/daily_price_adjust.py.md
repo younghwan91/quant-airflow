@@ -64,7 +64,7 @@ python -m swing_it.price_adjust --rebuild-db --db <timescale_dsn()>
 
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
-| M-03 | Medium | argv 에 DSN — 게다가 다른 레포 코드(swing-it)에 넘긴다 | `rebuild_adjusted` |
+| M-03 | Medium | **남음(#58 범위 밖)**: `swing_it.price_adjust` 는 `env:` 센티널을 몰라 `hide_db_dsn` 이 이 argv 는 그대로 둔다 — swing-it 쪽이 `env:` 를 풀거나 `KR_QUANT_DB` 폴백을 지원해야 닫힌다. 원래: argv 에 DSN — 게다가 다른 레포 코드(swing-it)에 넘긴다 | `rebuild_adjusted` |
 | 신규 N-05 | Low | `failed_states` 미설정 — `collect_both` 가 최종 실패해도 센서는 20분을 다 기다린 뒤 "시간 초과" 로 실패해, 알림 원인이 상류 실패가 아니라 센서 timeout 으로 보인다. `failed_states=["failed", "upstream_failed"]` 를 주면 즉시 실패한다(재시도 대기 중인 상류는 `up_for_retry` 라 오판하지 않는다) | `wait_for_daily_bars` |
 | 신규 N-06 | Low | `timeout=20분`(17:15)의 근거 — `daily_sharadar` 17:30 DuckDB 와의 OOM 회피 — 가 Sharadar 꺼짐으로 사라졌다. `collect_both` 재시도 경로(최대 ~17:46 종료)면 지금도 그날 조정가를 건너뛴다. 다음 날 06:30 이 메우므로 영향은 "T 저녁에 조정가를 읽는 쪽"(swing-it 저녁 신호)뿐이다 — timeout 을 늘릴지, 주석만 고칠지 정할 일이다 | `wait_for_daily_bars` 주석·`timeout` |
 | 신규 N-03 | Medium | `rebuild_adjusted` 시간 상한 없음 — 실측 6분짜리인데 걸리면 다음 날 런과 06:30 `daily_finalize` 의 같은 재계산과 겹쳐 5GB×2 가 된다 | `@task(**DEFAULT_TASK_KW)` |

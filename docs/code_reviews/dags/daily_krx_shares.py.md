@@ -53,7 +53,7 @@ python -m collectors.krx_shares --date <pendulum.now("Asia/Seoul").to_date_strin
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
 | 신규 N-13 | Low | 문서 낡음 — 모듈 docstring 의 "2026-08-15부터 paused"(실제는 `schedule=None`), "매 거래일 18:30 KST append"(꺼짐), "이 DAG가 그 authoritative 소스다"(막힌 소스). 태스크 주석 "휴장일이면 collector가 codes=0로 무해 처리" 는 §5(빈 응답은 장애)와 어긋나는 설계 서술 — 되살리기 전에 휴장일 0건과 차단 0건을 가르는지 확인해야 한다 | 모듈 docstring, `collect_krx_shares` 주석 |
-| M-03 | Medium | DSN 명령줄 노출 — 수동 백필 예시도 `--db <dsn>` 를 `docker exec` 명령줄에 싣는다 | `"--db", timescale_dsn()`, docstring 예시 |
+| M-03 | Medium | **DAG 경로 해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 수동 백필 예시(docstring)의 `--db <dsn>` 는 그대로. 원래: DSN 명령줄 노출 — 수동 백필 예시도 `--db <dsn>` 를 `docker exec` 명령줄에 싣는다 | `"--db", timescale_dsn()`, docstring 예시 |
 | 신규 N-03 | Medium(꺼짐이라 잠재) | `execution_timeout` 없음 | `@task(**DEFAULT_TASK_KW)` |
 
 ## 7. 테스트 커버리지

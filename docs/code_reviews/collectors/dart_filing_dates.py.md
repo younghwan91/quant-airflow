@@ -158,7 +158,7 @@ stdout: "universe … | already … | scanned … | no_corp_code … | rows … 
 | ID | 등급 | 심볼 | 내용 |
 |---|---|---|---|
 | 해결됨 | — | `collect_window`·DAG | AUDIT 요약: `earnings_disclosures` 정기 수집 공백은 #42·#44·#45 로 해결. |
-| M-03 관련 | Info | `main` `--db` | DAG 가 DSN 을 명령줄로 넘긴다. |
+| M-03 관련 | Info | `main` `--db` | **해결(#58)**: DAG 의 DSN 은 `run_collector` 가 `env:KR_QUANT_DB` 로 바꾼다. |
 | F-1 (신규) | Low | `main` 백필 분기 `DartScraper(keys[0]).load_corp_codes()` | 키 0 하나로만 corpCode 를 받는다 — 020 이면 다른 키가 남아도 죽고, **빈 dict 이면 모든 종목이 `no_corp_code` 로 빠지고 exit 0**. `dart_earnings._load_corp_map_with_rotation` 이 be0bf6d 로 막은 §5 패턴(빈 corpCode → rows=0 성공)이 이 경로엔 그대로다. 스크레이퍼도 닫지 않는다. DAG 미사용(수동 백필 전용). 처방: `_load_corp_map_with_rotation` 재사용. |
 | F-2 (신규) | Info | `collect` | 백필이 `QuotaExhausted` 로 멈춰도 exit 0 — 설계(다음 실행이 이어 받는다)지만 Airflow 로 돌리면 "초록불 = 미완료" 가 된다. 지금은 수동 전용이라 무해. |
 | F-3 (신규) | Info | `collect_window`, `collect` | 유니버스가 `SELECT DISTINCT code FROM earnings` 라, `earnings` 에 아직 행이 없는 신규 상장 종목의 잠정실적은 버려진다(on-conflict 가 아니라 필터에서). 그 종목이 `earnings` 에 들어간 뒤 14일 창 밖이면 영영 안 들어온다 — `--window-since` 로 수동 보충이 필요하다. |

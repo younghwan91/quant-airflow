@@ -58,7 +58,7 @@ python -m collectors.dart_shares --listed --from-year 2016 --to-year 2025 --db <
 | — | Low | docstring 이 삭제된 `collectors/dart.py` 의 키 로테이션을 인용한다(실제는 `collectors.config.DART_KEY_ENV_VARS`·`collect_keys`) | AUDIT 4절 데드 참조 행 |
 | 신규 N-13 | Low | 데코레이터 주석 "스택 오전 창(10:00~11:30) 안" 은 가동 창 시절 서술 | `@dag` 주석 |
 | 신규 N-03 | Medium | `execution_timeout` 없음 | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 
 ## 7. 테스트 커버리지
 

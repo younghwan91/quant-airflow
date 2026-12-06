@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 #: DART API 키를 담는 환경변수 이름들 — **우선순위 순서**다.
 #: 키마다 하루 20,000콜 한도가 따로 붙으므로, 앞 키가 020(한도)을 맞으면 다음
@@ -39,6 +40,18 @@ from dataclasses import dataclass, field
 DART_KEY_ENV_VARS: tuple[str, ...] = (
     "DART_API_KEY", "DART_API_KEY_2", "DART_API_KEY_3", "DART_API_KEY_4",
 )
+
+#: 운영 DSN 을 자식 프로세스에 넘기는 환경변수 — 다른 레포 크론도 같은 이름을 읽는다.
+DB_DSN_ENV = "KR_QUANT_DB"
+
+#: ``--db`` 값 자리에 DSN 대신 남기는 "환경변수 참조" 머리. ``env:KR_QUANT_DB`` 는
+#: "DSN 은 환경변수 KR_QUANT_DB 에 있다" 는 뜻이다 — DSN 을 argv 에 실으면 ``ps``·
+#: ``/proc/<pid>/cmdline`` 에 비밀번호가 보인다(AUDIT M-03). ``dags/_common.run_collector``
+#: 가 바꿔 넣고(``collectors.proc.hide_db_dsn``) ``collectors.storage.connect`` 가 푼다.
+DB_ENV_REF_PREFIX = "env:"
+
+#: ``run_collector`` 가 argv 에 남기는 센티널 값.
+DB_ENV_REF = DB_ENV_REF_PREFIX + DB_DSN_ENV
 
 
 # ───────────────────────────────────────────────────────────── 환경변수 묶음
@@ -90,9 +103,15 @@ class TimescaleSettings:
         """Postgres 접속 문자열(user·password·host·port·db) — 비밀번호가 들어 있다, 찍지 않는다.
 
         CI 시크릿 스캐너의 DSN 패턴은 줄 단위라, 예전 ``timescale_dsn`` 처럼 두 줄로 나눠 조립한다.
+
+        사용자·비밀번호는 퍼센트 인코딩한다(AUDIT L-02) — ``@``·``/``·``:``·``%`` 가 든
+        비밀번호면 URI 가 깨지고 ``config.mask_dsn`` 정규식도 못 가린다. libpq 는 URI 의
+        userinfo 를 퍼센트 디코딩하므로 접속값은 같다. 영숫자·``-._~`` 만 쓴 값은 글자 그대로다.
         """
+        user = quote(self.user, safe="")
+        password = quote(self.password, safe="")
         return (
-            f"postgresql://{self.user}:{self.password}"
+            f"postgresql://{user}:{password}"
             f"@{self.host}:{self.port}/{self.db}"
         )
 

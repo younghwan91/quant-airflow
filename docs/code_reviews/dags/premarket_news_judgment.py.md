@@ -67,7 +67,7 @@ python -m collectors.news_judge --db <timescale_dsn()>                  # claude
 | 신규 N-01 | High — **해결(#53)**: `all_done` 으로 맞추고 `tests/test_dag_trigger_rules.py` 로 고정 | `judge_news` 가 기본 `all_success` — 토스 차단(10-30~) 이후 평일마다 `upstream_failed`, 장전 판정이 한 건도 안 만들어진다. 밤사이 DART 공시 판정은 10:05 `daily_news` 에야 생겨 "09:00 전" 목적이 통째로 빠졌다. `daily_news` 처럼 `@task(**{**DEFAULT_TASK_KW, "trigger_rule": "all_done"})` 로 맞추고, 두 DAG 의 `judge_news` trigger_rule 을 AST 테스트로 고정한다 | `judge_news` 데코레이터, `daily_news.judge_news` 비교 |
 | C-01 | Critical | `knowledge_date` 가 UTC 날짜로 하루 이르다. N-01 을 고치면 이 결함이 다시 매일 행을 만든다 — **C-01 을 먼저(또는 함께) 고쳐야 한다**(`--today` 를 KST 로 넘기거나 수집기에서 `ZoneInfo("Asia/Seoul")`) | `collectors.news_judge`, 이 DAG 의 `judge_news` 명령 |
 | M-04 | Medium | DART 0건 성공 | `news_dart` |
-| M-03 | Medium | argv 에 DSN | 세 태스크 |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | 세 태스크 |
 | 신규 N-04 | Medium | 토스 차단으로 평일마다 최종 실패 1건(이 DAG) — 경보 상시화의 일부 | `collect_toss_news` |
 | 신규 N-03 | Medium | 시간 상한 없음 — 장전 목적인데 09:00 을 넘겨도 계속 돈다. 판정 태스크에 `execution_timeout`(예: 09:00 까지 남은 시간)을 두면 늦은 판정이 "성공" 으로 섞이지 않는다 | `judge_news` |
 

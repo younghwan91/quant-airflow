@@ -64,14 +64,14 @@ DB·파일 쓰기 없음. 출력 형식: 자식 줄 그대로(끝 공백 제거,
 |---|---|
 | `subprocess.run` 직접 호출 금지(§4) | 이 함수가 그 대체 — DAG 는 `run_collector` 만 쓴다 |
 | 로그 유실 방지 | PIPE + 되찍기 + 라인 버퍼 + `PYTHONUNBUFFERED` — 지킨다 |
-| 시크릿 마스킹 | 출력 줄은 지킨다. **명령줄 자체**(argv 의 `--db <DSN>`)는 `ps`·`/proc/<pid>/cmdline` 에 그대로 보인다(AUDIT M-03 — 이 함수가 아니라 DSN 을 argv 로 넘기는 설계의 문제) |
+| 시크릿 마스킹 | 출력 줄은 지킨다. 명령줄은 `hide_db_dsn` 이 지킨다 — `python -m collectors.*` 의 `--db <DSN>` 을 `env:KR_QUANT_DB` 로 바꾸고 DSN 은 자식 env 로(AUDIT M-03, #58). 다른 레포 모듈(`swing_it.price_adjust`)은 그대로 둔다 |
 | 실패 처리 | 반환코드만 돌려주고 판단은 호출부(`_common` 이 `CalledProcessError`) |
 
 ## 6. 발견 사항
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| Medium | 자식 argv 에 DSN 비밀번호가 실린다(출력 마스킹과 별개) | `_common.run_collector` → `stream_subprocess(cmd)` | AUDIT M-03 |
+| Medium | **해결(#58)** `hide_db_dsn` — 원래: 자식 argv 에 DSN 비밀번호가 실린다(출력 마스킹과 별개) | `_common.run_collector` → `stream_subprocess(cmd)` | AUDIT M-03 |
 | Low | **신규** — `text=True` 에 `errors` 지정이 없어 자식이 비 UTF-8 바이트(예: 외부 라이브러리 에러 메시지, 깨진 HTML 덤프)를 찍으면 읽기 루프가 `UnicodeDecodeError` 로 죽는다. 반환코드가 아니라 디코딩 예외로 태스크가 실패하고, 그 뒤 출력은 유실된다. `alert.py` 는 같은 이유로 `errors="replace"` 를 쓴다 | `proc.stream_subprocess` `Popen(text=True)` | `encoding="utf-8", errors="replace"` 추가 |
 | Low | **신규** — 마스킹이 줄 단위라 줄바꿈을 낀 시크릿(여러 줄 JSON 응답 덤프 등)은 못 가린다 | `proc.stream_subprocess` | 문서화(근본 해결은 시크릿을 출력하지 않는 것) |
 

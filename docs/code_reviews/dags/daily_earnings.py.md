@@ -58,7 +58,7 @@ python -m collectors.dart_earnings --db-table --multi-batch --all-codes --recent
 | ID | 등급 | 내용 | 근거(심볼) |
 |---|---|---|---|
 | 신규 N-03 | Medium | `execution_timeout` 없음 — DART 소켓이 걸리면 무한 running | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 | — | 정보 | `earnings` 실패 감시는 태스크 상태뿐이다(§5). 오후 실패는 18:10 헬스체크 `report_failures` 가 잡는다 | `daily_health_check.sh` |
 | — | 정보 | docstring 의 "과거 weekly_earnings.py" 는 지운 파일 언급 — 역사 기록이라 둔다 | 모듈 docstring |
 

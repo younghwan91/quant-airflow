@@ -87,7 +87,7 @@ print_banner ─▶ stdout "🔌 서버 | 시장=… | 종목 N개 | 창"  +  "�
 |---|---|
 | 키움 단일 세션(§4) | 프로세스당 로그인 1회 — 지킨다. 다른 DAG·scalp-it 크론과의 시각 겹침은 DAG 스케줄이 막는다 |
 | 빈 응답 ≠ 성공(§5) | **어긴다** — 빈 유니버스를 그대로 돌려준다(AUDIT H-02) |
-| 시크릿 마스킹 | 배너는 지킨다. argv 의 DSN 은 별개(AUDIT M-03) |
+| 시크릿 마스킹 | 배너는 지킨다. argv 의 DSN 은 `run_collector` 가 env 로 옮긴다(AUDIT M-03, #58) |
 | 멱등 | `upsert_stocks` 는 PK upsert |
 
 ## 6. 발견 사항
@@ -96,7 +96,7 @@ print_banner ─▶ stdout "🔌 서버 | 시장=… | 종목 N개 | 창"  +  "�
 |---|---|---|---|
 | High | ka10099 빈 목록이면 유니버스 `[]` 로 성공 처리 → 하류 수집기 exit 0 | `kiwoom_cli.build_universe` | AUDIT H-02 |
 | High | 이 모듈을 쓰는 다섯 수집기의 종료코드가 실패율과 무관(`combined` 만 20% 가드) — 공통 `exit_code(stats)` 헬퍼를 여기 두자는 제안 | `kiwoom_cli`(헬퍼 부재) | AUDIT H-01 |
-| Medium | `--db` 로 비밀번호 포함 DSN 을 받는다 | `kiwoom_cli.add_common_args` `--db` | AUDIT M-03 |
+| Medium | **해결(#58)**: DAG 경로는 `--db env:KR_QUANT_DB`(DSN 은 env) — 원래: `--db` 로 비밀번호 포함 DSN 을 받는다 | `kiwoom_cli.add_common_args` `--db` | AUDIT M-03 |
 | Low | **신규** — `build_universe` 가 ka10099 의 연속조회(`cont-yn`/`next-key`)를 따라가지 않는다. 지금은 한 응답에 전 종목이 오는 것으로 보이나(배너 종목 수), 키움이 페이지를 나누기 시작하면 유니버스가 조용히 줄어든다 — 빈 목록 가드(H-02)로도 못 잡는 "반쪽" 형태 | `supply_demand.fetch_stock_list` ← `build_universe` | `resp.get("cont-yn") == "Y"` 이면 예외 또는 연속조회 |
 | Low | **신규** — `upsert_stocks` 가 응답의 빈 문자열(`""`)을 그대로 쓴다 — 이름·업종이 빈 응답 한 번이면 기존 값이 `""` 로 덮인다(NULL 도 아니고 이전 값도 아니다) | `supply_demand.fetch_stock_list`(`.strip()` 만) → `build_universe` | 빈 값은 `None` 으로 |
 

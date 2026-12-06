@@ -73,7 +73,7 @@ python -m collectors.short_credit --market all --prod --days 800 --resume-depth 
 | M-06 | Medium | `sector_index --days 0` 가 매주 압축 청크 ~97% 를 다시 쓴다(§3). **고침(#60)** — `--resume-depth 540` | `backfill_sector` |
 | H-01 | High | `sector_index`·`short_credit` 전 종목 실패도 exit 0 — 이 DAG 는 깊이 백필이라 실패가 다음 주까지 안 보인다 | `sector_index.main`, `short_credit.main` |
 | H-02 | High | 빈 업종·종목 목록 성공 | `fetch_sector_list`, `build_universe` |
-| M-03 | Medium | argv 에 DSN | 두 태스크 |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: argv 에 DSN | 두 태스크 |
 | 신규 N-03 | Medium | 시간 상한 없음 — 일요일이라 겹칠 키움 사용자는 적지만, 걸리면 월 10:05 catchup 까지 토큰을 쥔다 | 두 `@task` |
 | 관찰 | — | 깊이 스킵 기준이 공매도 이력뿐이라 신규 상장·공매도 희소 종목은 매주 800일 창 재수집(작은 상시 churn). 신용은 ~100일 한계라 기준으로 쓸 수 없다는 점은 맞다 | `short_credit.codes_with_history_back_to` |
 

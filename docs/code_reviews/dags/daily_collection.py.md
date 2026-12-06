@@ -77,9 +77,9 @@ python -m collectors.combined --market all --prod --rate 0.9 --daily-days 15 --s
 |---|---|---|---|
 | H-01 | High | `sector_index` 가 업종별 실패를 세고 exit 0 | `collectors.sector_index.main` |
 | H-02 | High | ka10099·ka20003 빈 목록이면 0건 성공. `combined` 의 20% 가드는 `attempted == 0` 을 건너뛴다 | `kiwoom_cli.build_universe`, `sector_index.fetch_sector_list`, `combined.main` |
-| M-03 | Medium | 두 태스크 argv 에 DSN | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: 두 태스크 argv 에 DSN | `"--db", timescale_dsn()` |
 | L-01 | Low | `supply_demand` 투자자 컬럼 `INTEGER` — 한 값이 넘치면 100종목 청크가 같이 죽는다 | `combined.collect` `flush()` |
-| L-02 | Low | DSN 인코딩 없음 | `_common.timescale_dsn` |
+| L-02 | Low | **해결(#58)**: `TimescaleSettings.dsn` 이 사용자·비밀번호를 퍼센트 인코딩 — 원래: DSN 인코딩 없음 | `_common.timescale_dsn` |
 | M-05 | Medium | 수급 빈 값이 `to_int` 로 0 저장(NULL≠0) | `supply_demand.build_sd_records` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 — 키움 응답이 걸리면 `collect_both` 가 무한 `running`, 다음 날 16:00 런이 `max_active_runs=1` 로 막히고 그 사이 19:00 `daily_bars_raw`·다음 날 06:30 `daily_finalize` 와 같은 앱키로 겹친다. 실측 48.7분이면 120분 정도가 상한 후보 | 두 `@task(**DEFAULT_TASK_KW)` |
 | 신규 N-07 | Low(확인 필요) | 주석은 "나중 로그인이 앞 토큰을 무효화" 를 직렬화 근거로 들지만, 오전 DAG 들(화 10:00/10:05/10:10)은 세션을 겹친 채 돈다 — 실제 보호는 kiwoom-client 의 `return_code 3` 자동 재발급(형제 레포 venv 의 `kiwoom_client.base.TOKEN_ERROR_RETURN_CODES` 로 확인, 운영 이미지 버전은 미확인). 그렇다면 이 DAG 의 직렬화는 세션 겹침이 아니라 "동시 재발급 핑퐁" 비용을 피하는 것이다. 규약 문장을 하나로 맞춰야 한다 | `collect_sector` 주석, `weekly_listed_shares` docstring |

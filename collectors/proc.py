@@ -17,6 +17,7 @@ import os
 import subprocess
 
 from .config import mask_secrets
+from .settings import DB_DSN_ENV, DB_ENV_REF
 
 
 def stream_subprocess(
@@ -65,3 +66,64 @@ def stream_subprocess(
         for line in proc.stdout:
             print(prefix + mask_secrets(line.rstrip()), flush=True)
     return proc.returncode
+
+
+_PG_PREFIXES = ("postgresql://", "postgres://")
+
+
+def _runs_repo_collector(cmd: list[str]) -> bool:
+    """``python -m collectors.<x>`` 꼴인지 — 이 레포의 수집기만 ``env:`` 센티널을 푼다.
+
+    Args:
+        cmd: 실행할 명령과 인자 목록.
+
+    Returns:
+        첫 ``-m`` 뒤 모듈 이름이 ``collectors.`` 로 시작하면 ``True``.
+    """
+    for i, arg in enumerate(cmd[:-1]):
+        if arg == "-m":
+            return cmd[i + 1].startswith("collectors.")
+    return False
+
+
+def hide_db_dsn(
+    cmd: list[str], env: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str] | None]:
+    """argv 의 ``--db <Postgres DSN>`` 을 센티널로 바꾸고 DSN 은 자식 환경변수로 옮긴다.
+
+    argv 는 ``ps``·``/proc/<pid>/cmdline``·``docker top`` 으로 누구나 본다 — 출력 줄
+    마스킹(:func:`stream_subprocess`)과 태스크 로그 마스킹(``_common._masked``)으로는
+    못 막는다(AUDIT M-03). 그래서 ``--db`` 값 자리에 ``env:KR_QUANT_DB`` 를 남기고
+    DSN 은 ``KR_QUANT_DB`` 로 넘긴다. 자식의 ``collectors.storage.connect`` 가 푼다.
+
+    **보수적으로만 바꾼다** — 아래 중 하나면 ``cmd``·``env`` 를 그대로 돌려준다:
+
+    - ``python -m collectors.<x>`` 가 아니다. 다른 레포 코드(``swing_it.price_adjust``)는
+      센티널을 모르니 바꾸면 sqlite 파일 ``env:KR_QUANT_DB`` 를 만들고 조용히 빈 DB 를 본다.
+    - ``--db`` 뒤 값이 Postgres DSN 이 아니다(sqlite 경로는 비밀이 아니다).
+    - ``--db`` DSN 이 서로 다른 값으로 둘 이상이다(환경변수 하나로 못 옮긴다).
+
+    ``--db=<DSN>`` 한 덩어리 형식은 다루지 않는다 — DAG 중 그 형식을 쓰는 곳이 없다.
+
+    Args:
+        cmd: 실행할 명령과 인자 목록. 바꾸지 않는다(새 목록을 돌려준다).
+        env: 자식 환경. ``None`` 이면 바꿀 때 ``os.environ`` 사본에서 시작한다.
+            호출부 dict 는 바꾸지 않는다.
+
+    Returns:
+        ``(자식 argv, 자식 env)``. 바꿨으면 env 는 기존 값을 모두 담은 새 dict 에
+        ``KR_QUANT_DB`` 를 (이미 있으면 ``--db`` 값으로) 덮어쓴 것이다.
+    """
+    if not _runs_repo_collector(cmd):
+        return list(cmd), env
+    slots = [i + 1 for i, arg in enumerate(cmd[:-1])
+             if arg == "--db" and cmd[i + 1].startswith(_PG_PREFIXES)]
+    dsns = {cmd[i] for i in slots}
+    if len(dsns) != 1:
+        return list(cmd), env
+    child_cmd = list(cmd)
+    for i in slots:
+        child_cmd[i] = DB_ENV_REF
+    child_env = dict(os.environ if env is None else env)
+    child_env[DB_DSN_ENV] = dsns.pop()
+    return child_cmd, child_env

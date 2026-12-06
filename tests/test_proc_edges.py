@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from collectors.proc import stream_subprocess
+from collectors.proc import hide_db_dsn, stream_subprocess
 
 
 def _fake_proc(lines, returncode):
@@ -70,3 +70,58 @@ def test_missing_executable_propagates():
     with patch("subprocess.Popen", side_effect=FileNotFoundError("nope")):
         with pytest.raises(FileNotFoundError):
             stream_subprocess(["does-not-exist"])
+
+
+# ── hide_db_dsn: argv 의 DSN → 자식 env(AUDIT M-03) ─────────────────────────
+
+_DSN = "postgresql://u:pw@h:5432/kr_quant"
+
+
+def test_hide_db_dsn_moves_dsn_to_env_and_keeps_existing_env():
+    cmd = ["py", "-m", "collectors.wics", "--db", _DSN, "--prod"]
+    env = {"KIWOOM_APP_KEY": "k", "PATH": "/bin"}
+    child_cmd, child_env = hide_db_dsn(cmd, env)
+    assert child_cmd == ["py", "-m", "collectors.wics", "--db", "env:KR_QUANT_DB", "--prod"]
+    assert not any("pw" in a for a in child_cmd)
+    assert child_env == {"KIWOOM_APP_KEY": "k", "PATH": "/bin", "KR_QUANT_DB": _DSN}
+    assert cmd[4] == _DSN and "KR_QUANT_DB" not in env  # 호출부 목록·dict 는 그대로
+
+
+def test_hide_db_dsn_env_none_starts_from_process_environment(monkeypatch):
+    monkeypatch.setenv("PROC_EDGE_MARK", "yes")
+    _, child_env = hide_db_dsn(["py", "-m", "collectors.wics", "--db", _DSN], None)
+    assert child_env is not None
+    assert child_env["PROC_EDGE_MARK"] == "yes"
+    assert child_env["KR_QUANT_DB"] == _DSN
+
+
+def test_hide_db_dsn_overrides_stale_kr_quant_db_with_explicit_db():
+    _, child_env = hide_db_dsn(["py", "-m", "collectors.wics", "--db", _DSN], {"KR_QUANT_DB": "old"})
+    assert child_env == {"KR_QUANT_DB": _DSN}
+
+
+@pytest.mark.parametrize("cmd", [
+    # 다른 레포 모듈은 센티널을 모른다 — 바꾸면 sqlite "env:KR_QUANT_DB" 를 연다.
+    ["py", "-m", "swing_it.price_adjust", "--rebuild-db", "--db", _DSN],
+    # sqlite 경로는 비밀이 아니다.
+    ["py", "-m", "collectors.wics", "--db", "/tmp/x.db"],
+    # --db 없음.
+    ["py", "-m", "collectors.data_checks"],
+    # 서로 다른 DSN 둘은 환경변수 하나로 못 옮긴다.
+    ["py", "-m", "collectors.wics", "--db", _DSN, "--db", "postgres://v:pw@h/y"],
+    # 값 없는 끝의 --db.
+    ["py", "-m", "collectors.wics", "--db"],
+    # -m 이 없다.
+    ["py", "script.py", "--db", _DSN],
+])
+def test_hide_db_dsn_leaves_other_commands_untouched(cmd):
+    env = {"A": "1"}
+    child_cmd, child_env = hide_db_dsn(cmd, env)
+    assert child_cmd == cmd
+    assert child_env is env
+
+
+def test_hide_db_dsn_same_dsn_twice_replaces_both():
+    child_cmd, child_env = hide_db_dsn(["py", "-m", "collectors.x", "--db", _DSN, "--db", _DSN], {})
+    assert child_cmd.count("env:KR_QUANT_DB") == 2
+    assert child_env == {"KR_QUANT_DB": _DSN}

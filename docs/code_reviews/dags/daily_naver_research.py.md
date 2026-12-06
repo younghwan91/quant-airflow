@@ -60,7 +60,7 @@ python -m collectors.naver_mstock research-daily --days 10 --db <timescale_dsn()
 | M-02 | Medium | 429 를 자료 없음으로 보고 NULL 상세를 영구 저장 | `collectors.naver_mstock.get_json`·`fetch_recent_research` |
 | C-01 | 정보(무해) | UTC 날짜라 창이 하루 넓어질 뿐 | `naver_mstock.run_daily` `date.today()` |
 | 신규 N-03 | Medium | `execution_timeout` 없음 | `@task(**DEFAULT_TASK_KW)` |
-| M-03 | Medium | DSN 명령줄 노출 | `"--db", timescale_dsn()` |
+| M-03 | Medium | **해결(#58)**: `run_collector` 가 argv 엔 `env:KR_QUANT_DB` 만 남기고 DSN 은 자식 env 로 넘긴다 — 원래: DSN 명령줄 노출 | `"--db", timescale_dsn()` |
 | — | 정보 | `naver_research_reports` 신선도 점검 없음 — 실패는 태스크 상태로만, 11:35 헬스체크 `report_failures` 가 잡는다 | `daily_health_check.sh` |
 
 ## 7. 테스트 커버리지

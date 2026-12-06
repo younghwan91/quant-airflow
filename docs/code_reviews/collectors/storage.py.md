@@ -222,7 +222,7 @@ dict 리스트 → `_STOCKS_COLS` 튜플, `pk_cols=("code",)`. 키가 없으면 
 |---|---|---|---|
 | Medium | `to_int`·`to_float` 가 빈 값·`"-"`·파싱 실패를 0 으로 저장 — 수급·공매도·신용·프로그램 매매·일봉에 "없음" 이 "0" 으로 들어간다 | `storage.to_int`·`to_float` | AUDIT M-05(§1 승인 대상 — 저장값 변경) |
 | Medium | `default_db_path()` 가 `<repo>/data/` 인데 `.gitignore` 에 없다(docstring 은 gitignored 라 적음) | `storage.default_db_path` | AUDIT M-07 |
-| Medium | `connect()` 가 DSN 을 인자로 받는 구조라 모든 수집기 명령줄에 비밀번호가 실린다 | `storage.connect` ← `--db` | AUDIT M-03(센티널 `env:KR_QUANT_DB` 제안) |
+| Medium | **해결(#58)**: `connect()` 가 `env:<이름>` 센티널을 `resolve_db_ref` 로 풀고(없으면 RuntimeError), DAG 는 `env:KR_QUANT_DB` 를 넘긴다 — 원래: `connect()` 가 DSN 을 인자로 받는 구조라 모든 수집기 명령줄에 비밀번호가 실린다 | `storage.connect` ← `--db` | AUDIT M-03(센티널 `env:KR_QUANT_DB` 제안) |
 | Low | `to_float_or_none(0)` → `None`, 운영 호출 없음 | `storage.to_float_or_none` | AUDIT L-03 |
 | Low | `upsert_daily_bars_adjusted` 호출부 없음 | `storage.upsert_daily_bars_adjusted` | AUDIT L-06 |
 | Low | sqlite `SCHEMA` 의 투자자 컬럼 `INTEGER` 와 짝인 Postgres DDL 도 `INTEGER`(§2 BIGINT 규약) | `_INVESTOR_COL_DDL` ↔ `init_timescale.sql` | AUDIT L-01 |

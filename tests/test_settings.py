@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import dataclasses
+import urllib.parse
 
 import pytest
 
@@ -52,6 +53,23 @@ def test_timescale_default_port_matches_old_dsn():
 def test_timescale_explicit_port():
     env = {**_TS_ENV, "TIMESCALE_PORT": "5433"}
     assert TimescaleSettings.from_env(env).dsn == _old_timescale_dsn(env)
+
+
+def test_timescale_dsn_percent_encodes_user_and_password():
+    # AUDIT L-02: @ / : % 공백이 든 비밀번호도 URI 가 깨지지 않고, 마스킹이 통째로 가린다.
+    raw_pw = "p@ss/w:rd% x"
+    env = {**_TS_ENV, "TIMESCALE_USER": "us er@x", "TIMESCALE_PASSWORD": raw_pw}
+    dsn = TimescaleSettings.from_env(env).dsn
+    assert dsn.startswith("postgresql://us%20er%40x:p%40ss%2Fw%3Ard%25%20x@h:5432/kr_quant")  # allowlist-secret
+
+    parts = urllib.parse.urlsplit(dsn)
+    assert (parts.hostname, parts.port, parts.path) == ("h", 5432, "/kr_quant")
+    assert urllib.parse.unquote(parts.username) == "us er@x"
+    assert urllib.parse.unquote(parts.password) == raw_pw  # libpq 도 userinfo 를 이렇게 디코딩한다
+
+    masked = config.mask_dsn(dsn)
+    assert masked == "postgresql://us%20er%40x:***@h:5432/kr_quant"
+    assert "ss" not in masked
 
 
 @pytest.mark.parametrize("missing", sorted(_TS_ENV))
