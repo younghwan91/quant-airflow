@@ -269,16 +269,16 @@ def collect(con: Any, codes: list[str] | None = None, table: str = TABLE) -> dic
             for d, c in fetchall(con, "SELECT date, close FROM daily_bars_listed_naver WHERE code = %s AND close > 0",
                                  (code,)):
                 kiwoom_adj.setdefault(d, float(c))
-            start = listing_start([r[0] for r in rows], [d for d, in fetchall(
+            krx_start = listing_start([r[0] for r in rows], [d for d, in fetchall(
                 con, "SELECT date FROM daily_bars_listed_naver WHERE code = %s", (code,))])
-            if start:
-                print(f"  상장 전 장외 시세 {code} ~{start} {sum(r[0] < start for r in rows)}행 → pre_listing", flush=True)
+            if krx_start:
+                print(f"  상장 전 장외 시세 {code} ~{krx_start} {sum(r[0] < krx_start for r in rows)}행 → pre_listing", flush=True)
                 stats["pre_listing"] += 1
-            inferred = infer_events([r for r in rows if not start or r[0] >= start], kiwoom_adj, events)
+            inferred = infer_events([r for r in rows if not krx_start or r[0] >= krx_start], kiwoom_adj, events)
             for d, rt in sorted(inferred.items()):
                 print(f"  추정 이벤트 {code} {d} upd_rt={rt:+.2f}%", flush=True)
             stats["inferred"] += len(inferred)
-            recs = build_code(code, rows, {**events, **inferred}, minutes, start)
+            recs = build_code(code, rows, {**events, **inferred}, minutes, krx_start)
             stats["listed"] += 1
         else:
             rows = fetchall(con, "SELECT date, open, high, low, close, volume, trade_value"

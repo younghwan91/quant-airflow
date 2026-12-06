@@ -1,4 +1,4 @@
-"""daily_bars_adj_v2 계산 — 029 (DB 불요, 순수 함수만)."""
+"""daily_bars_adj_v2 계산 — 029 (DB 불요 — 순수 함수, collect 는 가짜 fetch/upsert)."""
 
 from __future__ import annotations
 
@@ -86,3 +86,46 @@ def test_build_code_nulls_pre_listing_rows_and_keeps_them():
     out = av.build_code("018260", rows, {}, {}, start=D(2014, 11, 14))
     assert out[0] == ("018260", D(2014, 8, 25), *([None] * 8), "pre_listing", "kiwoom_raw")
     assert out[1][5] == 320 and out[1][-2] == "kiwoom_raw"
+
+
+def test_collect_delisted_query_uses_global_start_after_listed_loop(monkeypatch):
+    # N-01: 상장 종목 루프가 listing_start 결과(장외 시세 없으면 None)로 전역 start 를 덮어써
+    # 폐지 종목 쿼리가 date >= NULL → 0행이 됐다. 상장 1종목(장외 시세 없음) + 폐지 1종목으로 돈다.
+    first_raw = D(2010, 1, 4)
+    calls: list[tuple[str, tuple]] = []
+    upserts: dict[str, list[tuple]] = {}
+
+    def fake_fetchall(con, sql, params=()):
+        calls.append((sql, params))
+        if sql is av.MINUTE_DAILY_SQL:
+            return [("000001", D(2026, 9, 14), 100, 110, 90, 105, 1000, 1.0e8)]
+        if "DISTINCT code FROM daily_bars_raw" in sql:
+            return [("000001",)]
+        if "DISTINCT code FROM daily_bars_delisted_naver" in sql:
+            return [("000002",)]
+        if "FROM daily_bars_raw WHERE code" in sql:
+            return [(D(2020, 1, 2), 100, 110, 90, 105, 1000, 10),
+                    (D(2020, 1, 3), 105, 112, 100, 110, 1200, 12)]
+        if "FROM daily_bars_delisted_naver WHERE code" in sql:
+            since = params[1]
+            rows = [(D(2015, 3, 2), 50, 55, 45, 52, 300, 3), (D(2015, 3, 3), 52, 54, 50, 53, 310, 3)]
+            return [r for r in rows if since is not None and r[0] >= since]   # SQL: date >= NULL → 0행
+        return []   # corporate_actions·daily_bars·daily_bars_listed_naver — 없음(listing_start → None)
+
+    def fake_upsert(con, table, cols, recs, **kw):
+        for r in recs:
+            upserts.setdefault(r[0], []).append(r)
+        return len(recs)
+
+    monkeypatch.setattr(av, "fetchone", lambda con, sql, params: (first_raw,))
+    monkeypatch.setattr(av, "fetchall", fake_fetchall)
+    monkeypatch.setattr(av, "_upsert", fake_upsert)
+
+    stats = av.collect(object())
+
+    delisted_q = [p for s, p in calls if "FROM daily_bars_delisted_naver WHERE code" in s]
+    assert delisted_q == [("000002", first_raw)]
+    assert [r[1] for r in upserts["000002"]] == [D(2015, 3, 2), D(2015, 3, 3)]
+    assert all(r[10] == "naver_adj" for r in upserts["000002"])
+    assert stats["listed"] == 1 and stats["delisted"] == 1 and stats["pre_listing"] == 0
+    assert stats["rows"] == len(upserts["000001"]) + 2

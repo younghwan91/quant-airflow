@@ -59,11 +59,11 @@ collect(con):
       rows       = daily_bars_raw (date, o, h, l, c, v, tv) 오름차순          원, 주, 백만원
       events     = corporate_actions upd_rt<>0 → {date: upd_rt%}
       kiwoom_adj = daily_bars close>0 → {date: close}  ∪ daily_bars_listed_naver(빈 날짜만)
-      start      = listing_start(raw 날짜, listed_naver 날짜)   ⚠ 전역 start 변수를 덮어쓴다(§6)
-      inferred   = infer_events(start 이후 rows, kiwoom_adj, events)
-      recs       = build_code(code, rows, events ∪ inferred, minutes, start)
+      krx_start  = listing_start(raw 날짜, listed_naver 날짜)   (전역 start 와 분리 — §6 N-01 해결)
+      inferred   = infer_events(krx_start 이후 rows, kiwoom_adj, events)
+      recs       = build_code(code, rows, events ∪ inferred, minutes, krx_start)
     폐지:
-      rows = daily_bars_delisted_naver WHERE code AND date >= start   ⚠ 여기서 start 는 마지막 상장 종목의 listing_start
+      rows = daily_bars_delisted_naver WHERE code AND date >= start   (전역 start = min(daily_bars_raw.date))
       recs = delisted_rows(code, rows, minutes)
     _upsert(con, table, COLUMNS, recs)  → PK (code,date) DO UPDATE, 커밋(종목마다)
     200종목마다 진행 줄
@@ -126,7 +126,7 @@ NULL ≠ 0 과 "틀린 값보다 없는 값" 을 지킨다. 거래량 0 이지�
 
 | 등급 | 내용 | 근거 | 상태 |
 |---|---|---|---|
-| High | **신규** — `collect` 가 전역 시작일 변수 `start`(`min(date) FROM daily_bars_raw`)를 상장 종목 루프 안에서 `start = listing_start(...)` 로 **덮어쓴다**. 폐지 종목 쿼리 `… WHERE code = %s AND date >= %s` 는 루프 뒤의 `start` — 즉 **마지막 상장 종목의 `listing_start`** 를 쓴다. 대부분 `None` 이라 `date >= NULL` → 0행 → 전 폐지 종목이 조용히 빠진다(`stats["delisted"]` 는 여전히 센다). 마지막 상장 종목에 장외 시세가 있으면 그 상장일로 잘못 자른다. `--codes` 로 폐지 코드만 주면(상장 루프가 비어) 증상이 없어 테스트·부분 재계산에선 안 보인다. 생존편향을 막으려고 넣은 폐지 행이 전체 재계산(`--table` 새 테이블 검사 포함)에서 사라진다 | `adjusted_v2.collect` 의 `start` 재할당 | 변수 분리(`first_raw = …`, `pre = listing_start(...)`). 읽기 전용 확인: `SELECT count(*) FROM daily_bars_adj_v2 WHERE source='naver_adj'` 가 038 확장 뒤 재계산 전후로 줄었는지 |
+| High | **해결**(N-01, 지역 변수 `krx_start` 로 분리 + `collect` 가짜 연결 테스트) — `collect` 가 전역 시작일 변수 `start`(`min(date) FROM daily_bars_raw`)를 상장 종목 루프 안에서 `start = listing_start(...)` 로 **덮어쓴다**. 폐지 종목 쿼리 `… WHERE code = %s AND date >= %s` 는 루프 뒤의 `start` — 즉 **마지막 상장 종목의 `listing_start`** 를 쓴다. 대부분 `None` 이라 `date >= NULL` → 0행 → 전 폐지 종목이 조용히 빠진다(`stats["delisted"]` 는 여전히 센다). 마지막 상장 종목에 장외 시세가 있으면 그 상장일로 잘못 자른다. `--codes` 로 폐지 코드만 주면(상장 루프가 비어) 증상이 없어 테스트·부분 재계산에선 안 보인다. 생존편향을 막으려고 넣은 폐지 행이 전체 재계산(`--table` 새 테이블 검사 포함)에서 사라진다 | `adjusted_v2.collect` 의 `start` 재할당 | 변수 분리(`first_raw = …`, `pre = listing_start(...)`). 읽기 전용 확인: `SELECT count(*) FROM daily_bars_adj_v2 WHERE source='naver_adj'` 가 038 확장 뒤 재계산 전후로 줄었는지 |
 | Medium | **신규** — 종목별 예외 격리가 없다. 한 종목의 예외(예: 그날 분봉 `volume` 이 전부 NULL 이면 `sum(volume)` 이 NULL 이라 `krx_patch` 의 `round(mv / f)` 가 `TypeError`, 또는 DB 일시 오류)가 수천 종목 재계산을 중간에 멈춘다. 앞 종목은 커밋돼 테이블이 "반은 새 규칙, 반은 옛 규칙" 이 된다 | `adjusted_v2.collect` | 종목별 `try` + 실패 목록 + 실패가 있으면 exit 1 |
 | Low | **신규** — upsert 전용이라 재계산에서 사라진 `(code, date)` 고아 행이 남는다. "전 종목 재계산" 의 의미가 "덮어쓰기" 로 한정된다 | `adjusted_v2.collect` | 종목 단위 `DELETE … WHERE code=%s` + insert 를 한 트랜잭션으로(§1 대량 DELETE 승인 대상인지 먼저 확인) |
 | Low | **신규**(확인 필요) — `MINUTE_DAILY_SQL` 의 `ts::date`·`ts::time BETWEEN '09:00' AND '15:32'` 는 `minute_bars.ts` 가 `timestamptz` 면 **세션 TimeZone** 에 따라 결과가 바뀐다(UTC 세션이면 18:00~00:32 KST 창). 실측 99.7% 일치로 보아 지금은 맞게 돌지만(`ts` 가 KST 무타임존이거나 DB TimeZone 이 KST), 이 가정이 코드에 없다. DDL 은 scalp-it 소관 | `adjusted_v2.MINUTE_DAILY_SQL` | `ts AT TIME ZONE 'Asia/Seoul'` 명시 또는 가정을 주석으로 |
@@ -135,8 +135,8 @@ NULL ≠ 0 과 "틀린 값보다 없는 값" 을 지킨다. 거래량 0 이지�
 
 ## 7. 테스트 커버리지
 
-- `tests/test_adjusted_v2.py`(11건) — `adjust` 이벤트 앞만 곱함·누적·깨진 비율 건너뜀, `krx_patch` 분봉 사용·NULL·거래정지, `build_code` 09-14 경계·장외 시세,
+- `tests/test_adjusted_v2.py`(12건) — `adjust` 이벤트 앞만 곱함·누적·깨진 비율 건너뜀, `krx_patch` 분봉 사용·NULL·거래정지, `build_code` 09-14 경계·장외 시세,
   `delisted_rows`, `infer_events` 계단 탐지·이음매 무시, `listing_start` 7일 기준. 전부 순수 함수.
 - `tests/test_listed_naver_ref.py` — 기준 테이블 쪽.
-- 빈틈: **`collect` 는 테스트가 없다**(Postgres 전용) — 위 High(`start` 덮어쓰기)가 그래서 안 걸렸다. `MINUTE_DAILY_SQL` 집계, 상장+폐지 혼합 실행, 예외 격리 — 테스트 없음.
-  가짜 커넥션(`fetchall` 을 SQL 별로 응답)으로 "상장 1 + 폐지 1" 실행에서 폐지 행이 나오는지 보는 테스트 하나로 막을 수 있다.
+- `test_collect_delisted_query_uses_global_start_after_listed_loop` — `fetchone`·`fetchall`·`_upsert` 를 가짜로 바꿔 "상장 1(장외 시세 없음) + 폐지 1" 로 `collect` 를 돌리고, 폐지 쿼리가 전역 `start` 를 받아 폐지 행이 나오는지 본다(N-01 재발 방지).
+- 빈틈: `MINUTE_DAILY_SQL` 집계(Postgres 전용), 예외 격리 — 테스트 없음.
