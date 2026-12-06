@@ -8,7 +8,12 @@
 - ``pl_change`` 매출액또는손익구조30%(15%)이상변경    — period = 전년 Q4(1~4월 접수만, 연간 수치)
 - ``periodic``  사업·반기·분기보고서 (YYYY.MM)        — period = 보고서명의 YYYY.MM
 
-``[기재정정]`` 같은 괄호 접두 공시와 자회사 공시는 뺀다. 비12월 결산(보고서 월이 종류와
+``[기재정정]``·``[첨부정정]`` 같은 괄호 접두 공시와 자회사 공시는 뺀다 — 단 ``[첨부추가]`` 는
+**원본 그 자체**다: 첨부서류를 나중에 붙이면 DART 가 원본 공시의 보고서명 앞에 접두를 붙일 뿐
+접수번호·접수일은 원본 그대로다(2026-12-06 실측: 036460 2026Q2 반기보고서 20260814001753 이 10-12
+백필 땐 접두 없이, 지금은 ``[첨부추가]`` 로 나온다. 그 종목들은 다른 원본 행이 없다). 접두째 버리면
+그 분기 정기보고서가 통째로 빠졌다(2026Q2 periodic 279행, 10.4%). ``[첨부정정]`` 은 다른 접수번호의
+뒤늦은 별 공시라 원본이 아니다. 비12월 결산(보고서 월이 종류와
 안 맞는다)은 earnings 의 period 규약과 어긋나 건너뛴다.
 
 DART 일한도(키당 20,000)를 매일 도는 daily_earnings·daily_news 와 나눠 쓰므로
@@ -46,6 +51,9 @@ MIN_INTERVAL = 0.15
 # 정기공시(A)와 거래소공시(I) — 잠정실적은 공정공시, 손익구조변경은 수시공시로 둘 다 I 다.
 PBLNTF_TYPES = ("A", "I")
 
+#: 원본 공시에 첨부를 덧붙이면 원본 보고서명 앞에 붙는 접두 — 접수번호·접수일은 원본 그대로다.
+ATTACHMENT_ADDED = "[첨부추가]"
+
 _PERIODIC = re.compile(r"^(사업|반기|분기)보고서 \((\d{4})\.(\d{2})\)$")
 #: 보고서 종류 → 12월 결산이면 나올 수 있는 월
 _PERIODIC_MONTHS = {"사업": {"12"}, "반기": {"06"}, "분기": {"03", "09"}}
@@ -68,6 +76,7 @@ def quarter_before(day: dt.date) -> str:
 def classify(report_nm: str, rcept_dt: dt.date) -> tuple[str, str] | None:
     """보고서명 → (kind, period). 실적 공시가 아니면 None."""
     name = report_nm.strip()
+    name = name.removeprefix(ATTACHMENT_ADDED).lstrip()    # 원본 그 자체 — 모듈 docstring
     if name.startswith("[") or "자회사" in name:
         return None
     m = _PERIODIC.match(name)
