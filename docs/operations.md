@@ -30,17 +30,18 @@ DB 밖 파일도 19:00 에 함께 올라간다(2026-10-08~, `sync_host_files`): 
 
 | 경로 | 내용 | 보존 |
 |---|---|---|
-| `quant-airflow-backup/core/` | kr_quant 덤프(무거운 4테이블 제외), 매일 | 최근 7개 |
-| `quant-airflow-backup/ticks_full/` | kr_quant 통짜 덤프, 일요일 | 최근 2개 |
+| `quant-airflow-backup/core/` | kr_quant 덤프(무거운 4테이블 제외), 매일 | 최신 1개 |
+| `quant-airflow-backup/ticks_full/` | kr_quant 통짜 덤프, 일요일 | 최신 1개 |
 | `quant-airflow-backup/ticks_daily/<날짜>/` | 그날 틱·호가 csv, 평일 16:15 | 최신 통짜 날짜 이전은 지운다 |
-| `quant-airflow-backup/gptquant/` | gptquant DB 덤프, 매일 | 최근 30개 |
+| `quant-airflow-backup/gptquant/` | gptquant DB 덤프, 매일 | 최신 1개 |
 | `quant-airflow-backup/sharadar/` | 구독 해지 전 마지막 duckdb(2026-09-13)·벌크 원본(2026-08-11) | 고정 |
 | `simnode-files/{daytrade-it-data,scalp-it-data,swing-it-data,of80,portfolio-research-data}/` | DB 밖 파일 거울(삭제는 안 따라감), 매일. swing-it 은 쌍 파일(`eval/persistence_swing/pairs`, DB 에서 재생성)을, portfolio-research 는 duckdb·`sharadar/`·`dartdoc_cache/` 를 뺀다 | 최신본만 |
 | `simnode-files/trader-archive/` | 은퇴한 trader 의 남은 자료 묶음·크레덴셜(README 있음) | 고정 |
 
 덤프는 전부 **누적 스냅샷**이다(DB 에 보존정책이 없어 오래된 행이 안 지워진다) — 새 덤프가 옛
 덤프를 품으므로 날짜별 옛 사본은 이력이 아니라 중복이다. 그래서 `prune_old` 가 매일 19:00 끝에
-위 표대로 지운다(오늘 업로드가 성공했을 때만, 지운 건 드라이브 휴지통에 30일). 2026-10-08 에
+위 표대로 지운다(오늘 업로드가 성공하고 md5 대조를 통과했을 때만, 휴지통을 거치지 않고 바로 지운다 —
+2026-12-11 사용자 결정으로 되돌리기용 날짜별 사본을 두지 않는다). 2026-10-08 에
 처음 정리하며 56.3GiB → 22.7GiB 가 됐다(똑같은 `us.duckdb` 5벌, 구독 해지 뒤 낡은 `us_micro`
 판본 4개, 통짜가 품는 옛 core 들).
 
