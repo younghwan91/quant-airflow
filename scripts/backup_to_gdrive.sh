@@ -3,7 +3,7 @@
 #
 # ticks_full 은 minute_bars/quotes/ticks 를 포함해 34GB 남짓이라 매일 올리면
 # 낭비다. 그 셋을 뺀 core 만 매일 올리고, 무거운 통짜는 일요일 한 번만.
-# 둘 다 날짜별 파일로 쌓는다(덮어쓰지 않는다) — 며칠 전 상태로 되돌릴 수 있게.
+# 둘 다 날짜별 파일 이름으로 올리고, prune_old 가 최신 하나만 남긴다(2026-12-11 부터, 아래 보존 참고).
 #
 # Sharadar 는 성격이 둘로 나뉜다: us.duckdb/us_micro.duckdb 는 daily_sharadar DAG 가
 # 매일 통째로 재빌드하므로 그 결과물도 core 처럼 매일 날짜별로 쌓는다. 반대로
@@ -18,11 +18,23 @@
 # 보존: 2026-10-08 부터 prune_old 가 오래된 사본을 지운다(사용자: "똑같은 데이터인데 매일
 # 똑같이 올라가는 것들 정리해"). 덤프는 전부 누적 스냅샷이라(DB 에 보존정책이 없다 — 오래된
 # 행이 지워지지 않는다) 새 덤프가 옛 덤프의 내용을 다 품는다. 그래서 오래된 날짜본은 이력이
-# 아니라 사본이다. 남기는 것은 prune_old 주석 참고. 지운 것은 드라이브 휴지통에 30일 남는다.
+# 아니라 사본이다. 남기는 것은 prune_old 주석 참고(2026-12-11 부터 최신 1개, 휴지통 안 거침).
 #
 # 이 호스트의 DB 밖 파일(각 레포 data/, ~/of80, ~/data)도 sync_host_files 가 매일 올린다
 # — trader 처분(2026-10-07)으로 그것들의 두 번째 사본이 없어졌다.
 set -euo pipefail
+
+# 올린 파일을 드라이브가 계산한 md5 로 로컬 파일과 대조한다. 보존이 "최신 1개" 라(prune_old) 옛 사본을
+# 지우기 전에 새 사본이 온전히 올라갔는지가 유일한 안전장치다 — 어긋나면 실패로 끝내 prune 까지 가지 않는다.
+verify_upload() {  # <로컬 파일> <원격 경로>
+  local want got
+  want="$(md5sum "$1" | cut -d' ' -f1)"
+  got="$(rclone md5sum "$2" | cut -d' ' -f1)"
+  if [ -z "$got" ] || [ "$want" != "$got" ]; then
+    echo "[$(date '+%F %T')] ⚠️ 업로드 검증 실패 — $2 (local $want, drive ${got:-없음})" >&2
+    return 1
+  fi
+}
 
 # rclone 재시도·속도. 2026-10-14·16·17 ticks-today/full 업로드가 구글 드라이브
 # `403 rateLimitExceeded`(분당 쿼리 쿼터)로 죽었다 — 우리 호출량이 아니라, rclone 기본
@@ -166,6 +178,7 @@ dump_core() {
   fi
 
   rclone copyto "$out" "$REMOTE/core/core-$DATE.sql.gz"
+  verify_upload "$out" "$REMOTE/core/core-$DATE.sql.gz"
   echo "[$(date '+%F %T')] core 백업 완료 — $REMOTE/core/core-$DATE.sql.gz ($(du -h "$out" | cut -f1))"
 }
 
@@ -187,6 +200,7 @@ dump_ticks_today() {
     total=$(( total + n ))
     if [ "$n" -gt 0 ]; then
       rclone copyto "$out" "$REMOTE/ticks_daily/$DATE/$t.csv.gz"
+      verify_upload "$out" "$REMOTE/ticks_daily/$DATE/$t.csv.gz"
       echo "[$(date '+%F %T')] $t $DATE ${n}행 백업 — $REMOTE/ticks_daily/$DATE/$t.csv.gz ($(du -h "$out" | cut -f1))"
     else
       echo "[$(date '+%F %T')] $t $DATE 0행 — 업로드 생략"
@@ -203,6 +217,7 @@ dump_full() {
   docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
     pg_dump -U "$DBUSER" -d "$DBNAME" | gzip > "$out"
   rclone copyto "$out" "$REMOTE/ticks_full/full-$DATE.sql.gz"
+  verify_upload "$out" "$REMOTE/ticks_full/full-$DATE.sql.gz"
   echo "[$(date '+%F %T')] 전체(ticks 포함) 백업 완료 — $REMOTE/ticks_full/full-$DATE.sql.gz ($(du -h "$out" | cut -f1))"
 }
 
@@ -237,6 +252,7 @@ dump_gptquant() {
   docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
     pg_dump -U "$DBUSER" -d "$GPTQ_DBNAME" | gzip > "$out"
   rclone copyto "$out" "$REMOTE/gptquant/gptquant-$DATE.sql.gz"
+  verify_upload "$out" "$REMOTE/gptquant/gptquant-$DATE.sql.gz"
   echo "[$(date '+%F %T')] gptquant 백업 완료 — $REMOTE/gptquant/gptquant-$DATE.sql.gz ($(du -h "$out" | cut -f1))"
 }
 
@@ -254,7 +270,10 @@ FILES_REMOTE="${BACKUP_FILES_REMOTE:-gdrive:2.4. 트레이딩/3. stocks 주식/s
 sync_host_files() {
   local name src rest p
   local -a specs=(
-    "daytrade-it-data|$REPO/../daytrade-it/data"
+    # dart_snapshots/ 는 리플레이가 scalp-it dart.db(scalp-it-data 로 백업됨)에서 날짜별로 다시 뜨는 캐시다
+    # (daytrade-it day_replay.dart_snapshot). 작업 폴더마다 같은 날짜 사본이 생겨 드라이브에 38벌까지
+    # 같은 파일이 쌓였다(2026-12-11 md5 대조, 약 0.9GB) — 올리지 않는다.
+    "daytrade-it-data|$REPO/../daytrade-it/data|/eval/**/dart_snapshots/**"
     "scalp-it-data|$REPO/../scalp-it/data"
     # swing-it: Opus 정답 라벨(labelset)·프롬프트·판정 작업 파일. 판정 자체는 DB(article_judgments)에도
     # 있다. 쌍 파일(eval/persistence_swing/pairs, 1.1GB)은 DB 에서 다시 만든다 — 바이트 동일 실측(2026-10-08).
@@ -296,27 +315,29 @@ sync_host_files() {
 }
 
 # 오래된 사본 정리 — 모든 덤프가 누적 스냅샷이라 새 것이 옛 것을 품는다(헤더 참고).
-#   core/         최근 7개      (하루 단위로 되돌릴 창. 그 이전은 주간 통짜가 품는다)
-#   ticks_full/   최근 2개      (최신본이 깨졌을 때 한 주 전으로 물러설 자리)
+#   core/         최신 1개
+#   ticks_full/   최신 1개
 #   ticks_daily/  최신 통짜 날짜 이전 날짜 폴더 전부 (그 통짜가 그날 틱을 이미 품는다)
-#   gptquant/     최근 30개     (18KB 라 길게 둔다)
-# **오늘 업로드가 성공한 뒤에만** 돈다 — set -e 라 앞 단계가 죽으면 여기까지 안 온다.
-# 그래도 남길 개수보다 적게 있으면 아무것도 안 지운다(목록 조회가 비면 다 지우는 사고 방지).
-# rclone delete 는 드라이브 휴지통으로 보낸다(30일 복구 가능).
+#   gptquant/     최신 1개
+# 2026-12-11 사용자 결정: 되돌리기용 날짜별 사본을 두지 않고 최신만 남긴다(core 7·통짜 2·gptquant 30
+# 개가 휴지통까지 합쳐 드라이브 약 150GB 를 같은 내용으로 채웠다). 그 대신 새 사본은 verify_upload 의
+# md5 대조를 통과해야 하고, **오늘 업로드가 성공한 뒤에만** 여기 온다(set -e). 남길 개수보다 적게
+# 있으면 아무것도 안 지운다(목록 조회가 비면 다 지우는 사고 방지). 옛 사본은 휴지통을 거치지 않고
+# 바로 지운다 — 휴지통행이면 30일 동안 같은 덤프 30벌이 용량을 그대로 차지한다.
 keep_newest() {  # <원격 폴더> <남길 개수> — 이름순(=날짜순) 오래된 파일부터 지운다
   local dir="$1" keep="$2" files n
   files="$(rclone lsf --files-only "$dir" | LC_ALL=C sort)" || return 1
   n=$(printf '%s\n' "$files" | grep -c . || true)
   [ "$n" -le "$keep" ] && return 0
   printf '%s\n' "$files" | head -n $(( n - keep )) | while IFS= read -r f; do
-    rclone deletefile "$dir/$f"
+    rclone deletefile --drive-use-trash=false "$dir/$f"
     echo "[$(date '+%F %T')] 정리: $dir/$f"
   done
 }
 prune_old() {
-  keep_newest "$REMOTE/core" 7
-  keep_newest "$REMOTE/ticks_full" 2
-  keep_newest "$REMOTE/gptquant" 30
+  keep_newest "$REMOTE/core" 1
+  keep_newest "$REMOTE/ticks_full" 1
+  keep_newest "$REMOTE/gptquant" 1
   local latest_full d
   latest_full="$(rclone lsf --files-only "$REMOTE/ticks_full" | LC_ALL=C sort | tail -1 \
     | sed -nE 's/^full-([0-9]{4}-[0-9]{2}-[0-9]{2})\.sql\.gz$/\1/p')"
