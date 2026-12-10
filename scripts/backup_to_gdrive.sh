@@ -254,7 +254,10 @@ FILES_REMOTE="${BACKUP_FILES_REMOTE:-gdrive:2.4. 트레이딩/3. stocks 주식/s
 sync_host_files() {
   local name src rest p
   local -a specs=(
-    "daytrade-it-data|$REPO/../daytrade-it/data"
+    # dart_snapshots/ 는 리플레이가 scalp-it dart.db(scalp-it-data 로 백업됨)에서 날짜별로 다시 뜨는 캐시다
+    # (daytrade-it day_replay.dart_snapshot). 작업 폴더마다 같은 날짜 사본이 생겨 드라이브에 38벌까지
+    # 같은 파일이 쌓였다(2026-12-11 md5 대조, 약 0.9GB) — 올리지 않는다.
+    "daytrade-it-data|$REPO/../daytrade-it/data|/eval/**/dart_snapshots/**"
     "scalp-it-data|$REPO/../scalp-it/data"
     # swing-it: Opus 정답 라벨(labelset)·프롬프트·판정 작업 파일. 판정 자체는 DB(article_judgments)에도
     # 있다. 쌍 파일(eval/persistence_swing/pairs, 1.1GB)은 DB 에서 다시 만든다 — 바이트 동일 실측(2026-10-08).
