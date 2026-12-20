@@ -312,7 +312,7 @@ PAPER_LEDGERS=(leader21 leader_c20 leader_rs leader_m leader_p leader_m_ana)
 PEAD_FIRST_ROW_CUTOFF="2026-11-06 12:00"
 
 report_paper_ledger() {
-    local wt="${PAPER_WORKTREE:-$HOME/orca/workspaces/swing-it/feature-combined-strategy}"
+    local wt="${PAPER_WORKTREE:-$HOME/srv/swing-it-paper}"
     local paper_log="${PAPER_LOG:-$HOME/logs/swing-it-paper.log}"
     local dir="$wt/research/paper"
     local dow cron_day expected ticks_after
