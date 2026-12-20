@@ -13,7 +13,7 @@
 | 항목 | 내용 |
 |---|---|
 | 셸 옵션 | `set -uo pipefail`(`-e` 없음 — 한 점검 실패가 나머지를 막지 않는다). 시작 시 `cd "$(dirname "$0")/.."` |
-| 입력 env | `BACKUP_OK_MARKER`(기본 `~/logs/quant-airflow/backup_last_ok`), `PAPER_WORKTREE`(기본 swing-it 전용 워크트리), `PAPER_LOG`(기본 `~/logs/swing-it-paper.log`). 테스트는 `PATH` 앞에 가짜 `docker`·`date` 를 둔다 |
+| 입력 env | `BACKUP_OK_MARKER`(기본 `~/logs/quant-airflow/backup_last_ok`), `PAPER_WORKTREE`(기본 `~/srv/swing-it-paper` — swing-it 모의매매 크론 전용 Orca 밖 clone, 2026-12-21), `PAPER_LOG`(기본 `~/logs/swing-it-paper.log`). 테스트는 `PATH` 앞에 가짜 `docker`·`date` 를 둔다 |
 | `.env` 에서 읽는 키 | `AIRFLOW_META_USER`·`AIRFLOW_META_DB`·`TIMESCALE_USER`·`TIMESCALE_DB`·`BACKUP_DB_CONTAINER`(없으면 `quant-airflow-timescaledb-replica-1`) — `env_get` 으로 키 단위 |
 | 상수 | `PAPER_LEDGERS`(leader 6팔), `PEAD_FIRST_ROW_CUTOFF="2026-11-06 12:00"`, `EARNINGS_DISCLOSURES_FIRST_RUN_CUTOFF="2026-12-08 12:00"` |
 | 단계 | `report_coverage` → `report_short_selling` → `report_failures` → `report_paused` → `report_replication` → `report_theme_freshness` → `report_backup_freshness` → `report_paper_ledger` → `report_earnings_disclosures` → 경보가 있으면 `alert.sh warn "헬스체크 경보 N건 (날짜)"` 1건 |
@@ -123,7 +123,7 @@
 | N-13 | Low | 머리 주석 "커버리지 6개 테이블" — 질의는 5개(`short_selling` 은 `report_short_selling` 으로 분리됐다) | `report_coverage` 주석 |
 | H-03 | High(인용) | `consensus` 0행이 아무 점검에도 안 걸린다 — 여기에 `max(date)` 점검 추가를 감사가 제안했다 | 점검 목록 |
 | 관찰 | — | `report_coverage` 의 수집 실패 경보가 scalp-it `ticks` 존재에 기댄다. 같은 날 틱 수집도 죽으면 일봉 누락 경보가 꺼진다(이중 장애 시 맹점) | `report_coverage` `market_open` |
-| 관찰 | — | `report_paper_ledger` 기본 경로가 특정 swing-it 워크트리 이름에 고정돼 있다. 워크트리를 옮기면 매 실행 `⚠️ 워크트리 없음` 이 된다(`PAPER_WORKTREE` 로 덮을 수 있지만 크론 줄은 넘기지 않는다) | `report_paper_ledger` |
+| 관찰 | — | `report_paper_ledger` 기본 경로가 swing-it 크론 체크아웃(`~/srv/swing-it-paper`)에 고정돼 있다. 체크아웃을 옮기면 매 실행 `⚠️ 워크트리 없음` 이 된다(`PAPER_WORKTREE` 로 덮을 수 있지만 크론 줄은 넘기지 않는다) | `report_paper_ledger` |
 
 ## 7. 테스트 커버리지
 
