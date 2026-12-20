@@ -35,16 +35,13 @@ swing_it.price_adjust의 핵심 로직(adjust_prices/diagnose)은 swing-it(구 k
 
 from __future__ import annotations
 
-import os
-import sys
-
 from datetime import timedelta
 
 import pendulum
 from airflow.decorators import dag, task
 from airflow.sensors.external_task import ExternalTaskSensor
 
-from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_collector, timescale_dsn
+from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_price_adjust
 
 
 @dag(
@@ -92,15 +89,7 @@ def weekly_price_adjust() -> None:
     @task(**DEFAULT_TASK_KW)
     def rebuild_adjusted() -> None:
         """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 다시 만든다."""
-        run_collector(
-            [
-                sys.executable, "-m", "swing_it.price_adjust",
-                "--rebuild-db", "--db", timescale_dsn(),
-            ],
-            # editable install 없이 swing_it 패키지를 찾도록 PYTHONPATH 주입 (src/ 레이아웃)
-            env={**os.environ, "PYTHONPATH": "/opt/swing-it/src"},
-            cwd="/opt/swing-it",
-        )
+        run_price_adjust()
 
     wait_for_delisted_bars >> rebuild_adjusted()
 
