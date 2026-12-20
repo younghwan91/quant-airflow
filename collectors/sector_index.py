@@ -22,6 +22,7 @@ from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
 from .config import make_api, mask_dsn
+from .daily_bars import last_complete_date
 from .kiwoom_cli import sweep_exit_code
 from .settings import LIMITS
 from .storage import connect, days_ago, default_db_path, fetchall, to_int, upsert_sector_index
@@ -147,6 +148,8 @@ def collect(
     """
     start_dt = base_dt or time.strftime("%Y%m%d")
     cutoff = days_ago(days)
+    # 장 전·장중의 오늘 봉(미완성)은 쓰지 않는다 — combined 와 같은 가드(daily_bars.last_complete_date).
+    latest = last_complete_date()
     depth_cutoff = days_ago(resume_depth)
     deep_codes = codes_with_history_back_to(con, depth_cutoff) if depth_cutoff else set()
     stats = {"done": 0, "skipped": 0, "failed": 0, "rows": 0}
@@ -166,6 +169,7 @@ def collect(
                     _row_to_record(code, name, row)
                     for row in rows
                     if (not cutoff or row["dt"] >= cutoff) and (not until or row["dt"] >= until)
+                    and row["dt"] <= latest
                 ]
                 stats["rows"] += upsert_sector_index(con, records)
                 oldest = min((r["dt"] for r in rows), default="")
