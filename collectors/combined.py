@@ -22,9 +22,8 @@ import sqlite3
 import time
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     date_days_ago,
     days_ago,
@@ -132,7 +131,7 @@ def collect(
         if daily_current and sd_current:
             stats["skipped"] += 1
             continue
-        try:
+        with isolate_failure(stats, stock):
             if not daily_current:
                 # 일봉 (ka10081) — own rate-limit bucket.
                 d_resp = api.chart.stock_daily_chart(
@@ -159,12 +158,6 @@ def collect(
                 sd_buffer.extend(rec for rec in build_sd_records(code, s_resp, sd_cutoff)
                                  if rec[1] <= market_latest)
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-stock failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if stats["done"] % _CHUNK_SIZE == 0:
             flush()
@@ -215,19 +208,12 @@ def main() -> int:
         resume=args.resume, update=args.update,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} | 일봉 {stats['daily_rows']:,}행 "
-        f"수급 {stats['sd_rows']:,}행"
-    )
-
     # 개별 종목 실패는 collect()가 이미 격리해서 처리하지만, 실패율이 높으면
     # (예: 스키마 드리프트처럼 전종목이 같은 이유로 실패) 파이프라인 전체가
     # 실패했다고 봐야 함 — Airflow 등 호출자가 감지할 수 있도록 exit code로 신호.
     # 문턱(20%)은 다른 키움 스윕과 같은 헬퍼로 공유한다(감사 H-01).
-    return sweep_exit_code(stats)
+    return finish_sweep(
+        api, con, stats, f"| 일봉 {stats['daily_rows']:,}행 수급 {stats['sd_rows']:,}행")
 
 
 if __name__ == "__main__":

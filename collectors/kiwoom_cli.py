@@ -1,4 +1,4 @@
-"""전종목 스윕 콜렉터들의 공통 CLI 뼈대 — 인자, 세션, 유니버스, 배너.
+"""전종목 스윕 콜렉터들의 공통 CLI 뼈대 — 인자, 세션, 유니버스, 배너, 실패 격리, 종료코드.
 
 ``daily_bars`` / ``supply_demand`` / ``short_credit`` / ``listed_shares`` /
 ``combined`` 의 ``main()`` 은 앞부분 ~30줄이 글자 그대로 같았다: 같은 여섯 개
@@ -11,13 +11,18 @@
 ``--all-kinds`` 가 없어 항상 보통주만 받는다). 여기 모아두면 그런 차이가 곧
 "일부러 다르게 준 인자" 로 드러난다.
 
-``sector_index`` 는 종목이 아니라 업종을 도므로 유니버스 부분을 공유하지 않는다.
+``sector_index`` 는 종목이 아니라 업종을 도므로 인자·유니버스·배너는 공유하지 않고
+세션(:func:`open_session`)·실패 격리(:func:`isolate_failure`)·마무리(:func:`finish_sweep`)만 쓴다.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
+
+from kiwoom_client.base import KiwoomAPIError
 
 from .config import make_api, mask_dsn
 from .schemas import StockRecord, SweepStats
@@ -127,6 +132,29 @@ def print_banner(args: argparse.Namespace, stocks: list[StockRecord], window: st
     print(f"💾 {mask_dsn(args.db)}\n")
 
 
+@contextmanager
+def isolate_failure(stats: SweepStats, item: Mapping[str, Any]) -> Iterator[None]:
+    """스윕 한 항목(종목·업종)의 예외를 삼키고 ``stats["failed"]`` 로 센 뒤 한 줄을 찍는다.
+
+    하나가 틀려도 나머지를 살리려는 격리다 — 전부 틀린 런은 :func:`sweep_exit_code` 가 잡는다.
+    여섯 스윕(``combined``·``daily_bars``·``listed_shares``·``supply_demand``·``short_credit``·
+    ``sector_index``)이 같은 ``except`` 두 벌을 한 벌씩 들고 있었다. ``stats["done"]`` 은 본문이
+    끝까지 갔을 때 호출부가 올린다.
+
+    Args:
+        stats: ``failed`` 카운터를 가진 집계(제자리 수정).
+        item: ``code``·``name`` 을 가진 종목 또는 업종 dict — 실패 줄의 이름표.
+    """
+    try:
+        yield
+    except KiwoomAPIError as e:
+        stats["failed"] += 1
+        print(f"  ⚠️ {item['code']} {item['name']}: rc={e.code} {e.message[:50]}")
+    except Exception as e:  # noqa: BLE001 — isolate per-item failures
+        stats["failed"] += 1
+        print(f"  💥 {item['code']} {item['name']}: {type(e).__name__}: {e}")
+
+
 #: 전종목 스윕을 "실패" 로 보는 종목 실패율 문턱. ``combined`` 가 원래 쓰던 20% 를 그대로
 #: 모든 키움 스윕에 넓혔다. 실측(2026-11-24~12-05 운영 로그): 전종목 스윕의 실패는 많아야
 #: 6/2639(0.23%, 공매도·신용 11-28), ``combined``·``daily_bars --raw``·``listed_shares``·
@@ -165,3 +193,23 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
         print(f"❌ 실패율 {failed}/{attempted} > {max_fail_ratio:.0%} — 비정상 종료", flush=True)
         return 1
     return 0
+
+
+def finish_sweep(api: Any, con: Any, stats: SweepStats, detail: str, *, show_skip: bool = True) -> int:
+    """스윕의 끝 — :func:`open_session` 의 짝. 세션을 닫고 ``✅ 완료`` 요약 한 줄을 찍은 뒤 종료코드를 돌려준다.
+
+    Args:
+        api: 닫을 키움 API 클라이언트.
+        con: 닫을 DB 연결.
+        stats: ``done``·``failed`` 카운터(``show_skip`` 이면 ``skipped`` 도).
+        detail: 요약 줄 끝에 붙일 행 수 조각(예: ``rows=1,234``).
+        show_skip: ``skip=`` 을 찍을지. ``listed_shares`` 는 건너뛰기가 없어 끈다.
+
+    Returns:
+        :func:`sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+    """
+    api.close()
+    con.close()
+    skip = f" skip={stats['skipped']}" if show_skip else ""
+    print(f"\n✅ 완료: done={stats['done']}{skip} fail={stats['failed']} {detail}")
+    return sweep_exit_code(stats)

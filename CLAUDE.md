@@ -130,3 +130,9 @@ docker exec quant-airflow-airflow-meta-db-1 psql -U "$AIRFLOW_META_USER" -d "$AI
 ~/git/quant-airflow/.venv/bin/python   # psycopg2 있음 — psycopg2.connect(os.environ["KR_QUANT_DB"])
 ```
 컨테이너 이름은 `...-replica-1` 이지만 **PRIMARY** 다(2026-09-11 `pg_promote`, 확인은 `select pg_is_in_recovery()` = f).
+
+## Branches (git flow)
+
+- Work PRs (`feat/`, `fix/`, `docs/`, `chore/`) target `develop` and squash-merge.
+- `main` takes only `release/x.y.z` (merge commit, then tag `vx.y.z`) and `hotfix/` (then merge `main` back into `develop`).
+- Both branches are protected by rulesets ("main via PR", "develop via PR"), with strict status checks; direct pushes are rejected.

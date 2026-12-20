@@ -37,9 +37,8 @@ import sqlite3
 import time
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import to_int, upsert_shares_outstanding
 
 # ka10001 response field holding 상장주식수, in thousands of shares — verified
@@ -86,7 +85,7 @@ def collect(
 
     for i, stock in enumerate(stocks, 1):
         code = stock["code"]
-        try:
+        with isolate_failure(stats, stock):
             resp = api.stock_info.basic_stock_info(stk_cd=code)
             raw_shares = resp.get(_SHARES_FIELD)
             shares = to_int(raw_shares) * _SHARES_UNIT_MULTIPLIER
@@ -108,12 +107,6 @@ def collect(
                 continue
             buffer.append((code, today, shares))
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-stock failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if len(buffer) >= _CHUNK_SIZE:
             flush()
@@ -152,10 +145,7 @@ def main() -> int:
 
     stats = collect(api, con, stocks)
 
-    api.close()
-    con.close()
-    print(f"\n✅ 완료: done={stats['done']} fail={stats['failed']} rows={stats['rows']:,}")
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,}", show_skip=False)
 
 
 if __name__ == "__main__":

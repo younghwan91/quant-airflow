@@ -19,13 +19,12 @@ import sqlite3
 import time
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .config import make_api, mask_dsn
+from .config import mask_dsn
 from .daily_bars import last_complete_date
-from .kiwoom_cli import sweep_exit_code
+from .kiwoom_cli import finish_sweep, isolate_failure, open_session
 from .settings import LIMITS
-from .storage import connect, days_ago, default_db_path, fetchall, to_int, upsert_sector_index
+from .storage import days_ago, default_db_path, fetchall, to_int, upsert_sector_index
 
 # ka20006 response: list key for daily bars.
 _CHART_KEY = "inds_dt_pole_qry"
@@ -160,7 +159,7 @@ def collect(
         if code in deep_codes:
             stats["skipped"] += 1
             continue
-        try:
+        with isolate_failure(stats, sector):
             anchor = start_dt
             for _ in range(60):          # 60쪽 ≈ 140년 — 무한 루프 방지용 상한일 뿐
                 resp = api.chart.industry_daily_chart(inds_cd=code, base_dt=anchor)
@@ -177,12 +176,6 @@ def collect(
                     break
                 anchor = (dt.datetime.strptime(oldest, "%Y%m%d") - dt.timedelta(days=1)).strftime("%Y%m%d")
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {name}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-sector failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {name}: {type(e).__name__}: {e}")
 
         if i % progress_every == 0 or i == len(sectors):
             elapsed = time.monotonic() - started
@@ -222,8 +215,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    con = connect(args.db)
-    api = make_api(is_mock=not args.prod, rate_limit=args.rate, max_retries=LIMITS.kiwoom.max_retries)
+    con, api = open_session(args)
 
     sectors = fetch_sector_list(api)
     if args.codes:
@@ -241,13 +233,7 @@ def main() -> int:
         resume_depth=args.resume_depth,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} rows={stats['rows']:,}"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,}")
 
 
 if __name__ == "__main__":
