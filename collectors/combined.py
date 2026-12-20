@@ -37,6 +37,7 @@ from .daily_bars import (
     _market_latest_date,
     _row_to_record,
     codes_current_as_of,
+    last_complete_date,
 )
 from .supply_demand import (
     _has_recent_rows,
@@ -94,7 +95,9 @@ def collect(
     # 달리 sd_days=0 은 "창 없음"이 아니라 "오늘"이다.
     sd_cutoff = date_days_ago(sd_days)
     daily_cutoff = days_ago(daily_days)
-    market_latest = _market_latest_date(api, base_dt) if update else base_dt
+    # --update 가 아니어도 미완성 봉(장 전·장중 오늘 날짜 행)은 쓰지 않는다 — 06:30 daily_finalize 가
+    # 오늘 날짜 행을 써서 07:43 모의매매가 날짜를 하루 밀어 읽었다(last_complete_date docstring).
+    market_latest = _market_latest_date(api, base_dt) if update else min(base_dt, last_complete_date())
     # 최신 여부를 **한 번에** 받아둔다 — 종목별 MAX(date) 는 건당 845ms 라
     # (515개 청크를 가로지른다) 5,256번이면 API 를 안 불러도 16분이다.
     daily_current_codes = codes_current_as_of(con, "daily_bars", market_latest) if update else set()

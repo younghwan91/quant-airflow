@@ -231,3 +231,11 @@ def test_mtf30_drift_line_warns(env):
     write_log(env, "2026-11-06", "기록: x", extra="감시: 표류 main 1 shadow 0 — 행 drift 참조\n")
     warns = run(env, "2026-11-06 11:35:00")
     assert len(warns) == 1 and "표류" in warns[0]
+
+
+def test_default_worktree_is_outside_orca() -> None:
+    # Orca sidebar cleanup deleted the swing-it paper worktree three times; the cron checkout
+    # moved to ~/srv/swing-it-paper (swing-it deploy/crontab.simnode) and this default follows it.
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "daily_health_check.sh").read_text()
+    assert 'PAPER_WORKTREE:-$HOME/srv/swing-it-paper}' in script
+    assert "orca/workspaces" not in script
