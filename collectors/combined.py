@@ -22,9 +22,8 @@ import sqlite3
 import time
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, isolate_failure, open_session, print_banner, sweep_exit_code
 from .storage import (
     date_days_ago,
     days_ago,
@@ -129,7 +128,7 @@ def collect(
         if daily_current and sd_current:
             stats["skipped"] += 1
             continue
-        try:
+        with isolate_failure(stats, stock):
             if not daily_current:
                 # 일봉 (ka10081) — own rate-limit bucket.
                 d_resp = api.chart.stock_daily_chart(
@@ -156,12 +155,6 @@ def collect(
                 sd_buffer.extend(rec for rec in build_sd_records(code, s_resp, sd_cutoff)
                                  if rec[1] <= market_latest)
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-stock failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if stats["done"] % _CHUNK_SIZE == 0:
             flush()

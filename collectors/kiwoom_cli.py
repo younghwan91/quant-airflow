@@ -1,4 +1,4 @@
-"""전종목 스윕 콜렉터들의 공통 CLI 뼈대 — 인자, 세션, 유니버스, 배너.
+"""전종목 스윕 콜렉터들의 공통 CLI 뼈대 — 인자, 세션, 유니버스, 배너, 실패 격리, 종료코드.
 
 ``daily_bars`` / ``supply_demand`` / ``short_credit`` / ``listed_shares`` /
 ``combined`` 의 ``main()`` 은 앞부분 ~30줄이 글자 그대로 같았다: 같은 여섯 개
@@ -11,13 +11,18 @@
 ``--all-kinds`` 가 없어 항상 보통주만 받는다). 여기 모아두면 그런 차이가 곧
 "일부러 다르게 준 인자" 로 드러난다.
 
-``sector_index`` 는 종목이 아니라 업종을 도므로 유니버스 부분을 공유하지 않는다.
+``sector_index`` 는 종목이 아니라 업종을 도므로 인자·유니버스·배너는 공유하지 않고
+세션(:func:`open_session`)·실패 격리(:func:`isolate_failure`)·종료코드(:func:`sweep_exit_code`)만 쓴다.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
+
+from kiwoom_client.base import KiwoomAPIError
 
 from .config import make_api, mask_dsn
 from .schemas import StockRecord, SweepStats
@@ -125,6 +130,29 @@ def print_banner(args: argparse.Namespace, stocks: list[StockRecord], window: st
         line += f" | {window}"
     print(line)
     print(f"💾 {mask_dsn(args.db)}\n")
+
+
+@contextmanager
+def isolate_failure(stats: SweepStats, item: Mapping[str, Any]) -> Iterator[None]:
+    """스윕 한 항목(종목·업종)의 예외를 삼키고 ``stats["failed"]`` 로 센 뒤 한 줄을 찍는다.
+
+    하나가 틀려도 나머지를 살리려는 격리다 — 전부 틀린 런은 :func:`sweep_exit_code` 가 잡는다.
+    여섯 스윕(``combined``·``daily_bars``·``listed_shares``·``supply_demand``·``short_credit``·
+    ``sector_index``)이 같은 ``except`` 두 벌을 한 벌씩 들고 있었다. ``stats["done"]`` 은 본문이
+    끝까지 갔을 때 호출부가 올린다.
+
+    Args:
+        stats: ``failed`` 카운터를 가진 집계(제자리 수정).
+        item: ``code``·``name`` 을 가진 종목 또는 업종 dict — 실패 줄의 이름표.
+    """
+    try:
+        yield
+    except KiwoomAPIError as e:
+        stats["failed"] += 1
+        print(f"  ⚠️ {item['code']} {item['name']}: rc={e.code} {e.message[:50]}")
+    except Exception as e:  # noqa: BLE001 — isolate per-item failures
+        stats["failed"] += 1
+        print(f"  💥 {item['code']} {item['name']}: {type(e).__name__}: {e}")
 
 
 #: 전종목 스윕을 "실패" 로 보는 종목 실패율 문턱. ``combined`` 가 원래 쓰던 20% 를 그대로

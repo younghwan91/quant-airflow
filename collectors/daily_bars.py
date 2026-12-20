@@ -25,9 +25,8 @@ import time
 from typing import Any
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, isolate_failure, open_session, print_banner, sweep_exit_code
 from .storage import (
     days_ago,
     fetchall,
@@ -311,7 +310,7 @@ def collect(
                 stats["skipped"] += 1
                 continue
             lower = latest or ""
-        try:
+        with isolate_failure(stats, stock):
             records: list[tuple] = []
             events: list[tuple] = []
             cont_yn, next_key = "N", ""
@@ -347,12 +346,6 @@ def collect(
             # 수정주가 이벤트(분할·병합·증자…)는 수정·무수정 응답에 똑같이 실린다 — 어느 경로든 남긴다(027).
             stats["events"] += upsert_corporate_actions(con, events)
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-stock failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if i % progress_every == 0 or i == len(stocks):
             print(progress_line(
