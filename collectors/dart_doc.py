@@ -1753,6 +1753,9 @@ def parse_report(files: list[tuple[str, str]], rcept_no: str, year: int, q: int)
     kisu = None
     ytd_start = None
     for k, (name, xml) in enumerate(files):
+        main_has = {c.fs for c in cands if c.kind == "is"}
+        if k > 0 and {"cfs", "ofs"} <= main_has:
+            break  # 두 기준 손익계산서가 다 있으면 남은 첨부는 파싱하지 않는다(결과에 안 쓰인다)
         blocks = parse_blocks(xml)
         if k == 0:
             blocks = blocks[report_body_start(blocks):]
@@ -1763,9 +1766,6 @@ def parse_report(files: list[tuple[str, str]], rcept_no: str, year: int, q: int)
                 # 제1기(설립 첫해)는 분기 첫날 설립도 있다(175330 JB금융지주 2013-07-01) — 그대로 둔다
                 ytd_start = date(year, 1, 1)
             shares = extract_shares(blocks, pend)
-        main_has = {c.fs for c in cands if c.kind == "is"}
-        if k > 0 and {"cfs", "ofs"} <= main_has:
-            break
         got = extract_ni_candidates(blocks, pend, q, kisu=kisu if k == 0 else None,
                                     file=name.rsplit("/", 1)[-1], main=k == 0)
         if k > 0:  # 첨부(감사·검토보고서)는 본문에 손익계산서가 없는 기준만 채운다

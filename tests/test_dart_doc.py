@@ -124,6 +124,48 @@ def _report(xml: str, year: int, q: int) -> dd.ReportResult:
     return dd.parse_report([("x.xml", xml)], "r", year, q)
 
 
+_RNG_2016H1 = "제 10 기 반기 2016.01.01 부터 2016.06.30 까지"
+_MAIN_CFS = _is_table("연결 포괄손익계산서", _RNG_2016H1, "(단위 : 백만원)", ("5,847", "11,100", "5,752", "10,378"))
+_MAIN_OFS = _is_table("포괄손익계산서", _RNG_2016H1, "(단위 : 원)", ("(1,500)", "2,000", "300", "600"))
+
+
+def _review(*ni: str) -> str:
+    """첨부 검토보고서 — 연결 포괄손익계산서 하나(단위 원)."""
+    return "<DOCUMENT><BODY><P>검 토 보 고 서</P>" + _is_table("연결 포괄손익계산서", _RNG_2016H1, "(단위 : 원)", ni) \
+        + "</BODY></DOCUMENT>"
+
+
+def _parsed_files(monkeypatch, files: list[tuple[str, str]]) -> tuple[dd.ReportResult, list[str]]:
+    """``parse_report`` 결과와, ``parse_blocks`` 가 읽은 파일 이름 순서."""
+    by_xml = {xml: name for name, xml in files}
+    seen: list[str] = []
+    real = dd.parse_blocks
+
+    def counting(xml):
+        seen.append(by_xml[xml])
+        return real(xml)
+
+    monkeypatch.setattr(dd, "parse_blocks", counting)
+    return dd.parse_report(files, "r", 2016, 2), seen
+
+
+def test_attachment_fills_only_the_basis_the_main_document_lacks(monkeypatch):
+    """본문에 별도만 있으면 첫 첨부 검토보고서의 연결 손익계산서로 연결을 채우고, 둘째 첨부는 읽지 않는다."""
+    rr, seen = _parsed_files(monkeypatch, [("r.xml", _doc(_MAIN_OFS)), ("r_00760.xml", _review("7", "9", "1", "1")),
+                                           ("r_00761.xml", _review("8", "10", "1", "1"))])
+    assert (rr.ni.cfs_3m, rr.ni.cfs_cum, rr.ni.ofs_cum) == (7.0, 9.0, 2_000.0)
+    assert (rr.ni.src["cfs"], rr.ni.src["ofs"]) == ("is:r_00760.xml", "is:r.xml")
+    assert seen == ["r.xml", "r_00760.xml"]
+
+
+def test_attachments_are_not_parsed_once_both_bases_have_an_income_statement(monkeypatch):
+    """본문에 연결·별도 손익계산서가 다 있으면 첨부는 파싱하지 않는다(값은 본문 그대로)."""
+    rr, seen = _parsed_files(monkeypatch, [("r.xml", _doc(_MAIN_CFS, _MAIN_OFS)),
+                                           ("r_00760.xml", _review("7", "9", "1", "1"))])
+    assert (rr.ni.cfs_3m, rr.ni.cfs_cum, rr.ni.ofs_cum) == (5_847e6, 11_100e6, 2_000.0)
+    assert seen == ["r.xml"]
+
+
 def test_quarterly_consolidated_and_separate_with_controlling():
     """IFRS 반기보고서 — 3개월/누적, 연결(지배 귀속 포함)·별도, 단위 백만원 → 원."""
     xml = _doc(
