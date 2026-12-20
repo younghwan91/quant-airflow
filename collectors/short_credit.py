@@ -25,9 +25,8 @@ import time
 from typing import Any
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     date_days_ago,
     days_ago,
@@ -249,7 +248,7 @@ def collect(
         if code in resume_codes or code in deep_codes:
             stats["skipped"] += 1
             continue
-        try:
+        with isolate_failure(stats, stock):
             # 공매도 (ka10014) — independent TR bucket
             ss_resp = api.short_selling.short_selling_trend(
                 stk_cd=code, tm_tp="1", strt_dt=start_dt, end_dt=today
@@ -262,12 +261,6 @@ def collect(
             )
             cb_buffer.extend(_build_cb_records(code, cb_resp, cutoff, today))
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if stats["done"] % _CHUNK_SIZE == 0:
             flush()
@@ -309,14 +302,8 @@ def main() -> int:
         resume_depth=args.resume_depth,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} | 공매도 {stats['ss_rows']:,}행 "
-        f"신용 {stats['cb_rows']:,}행"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(
+        api, con, stats, f"| 공매도 {stats['ss_rows']:,}행 신용 {stats['cb_rows']:,}행")
 
 
 if __name__ == "__main__":
