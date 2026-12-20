@@ -361,6 +361,44 @@ def test_summary_income_table_with_spanning_title_row():
     assert [(c.kind, c.fs, c.total_3m, c.total_cum) for c in cands] == [("summary", "cfs", None, 23_630e6)]
 
 
+@pytest.mark.parametrize("heads, pend, q, expected", [
+    # 반기 요약표 — 비교 열 머리에 3개월/누적이 없고 기간이 누적(1/1~)이라 3개월 비교 값이 없다
+    (("제17기 반기 ('16.01.01~06.30)", "제16기 반기 ('15.01.01~06.30)", "제16기 ('15.01.01~12.31)"),
+     date(2016, 6, 30), 2, ([], "prior_no_3m")),
+    (("당기", "전기", "전전기"), date(2016, 12, 31), 4, ([2], None)),         # '전…' 머리
+    (("제17기", "제16기", "제15기"), date(2016, 12, 31), 4, ([2], None)),      # 기수 = 당기 − 1
+])
+def test_prior_columns_skip_spanning_title_row(heads, pend, q, expected):
+    """모든 열에 걸친 표제 줄은 비교 열 묶음 기준이 아니다 — 그 아래 줄로 전년 동기 열을 고른다."""
+    rows = [
+        _row('<TH COLSPAN="4">[요약 연결손익계산서]</TH>', tag="TH"),
+        _row("구 분", *heads, tag="TH"),
+        _row("영업수익", "113,918", "91,927", "242,222"),
+        _row("당기순이익", "23,630", "29,145", "60,235"),
+    ]
+    g = dd.grid(dd.parse_blocks(_table(*rows))[0].table)
+    assert dd._prior_columns(g, 2, [], pend, q, 1) == expected
+
+
+def test_prior_columns_read_subheads_below_spanning_title_row():
+    """표제 줄 + 기간 줄 + '3개월|누적' 줄 — 비교 묶음의 3개월 열을 고른다."""
+    rows = [
+        _row('<TH COLSPAN="5">[요약 손익계산서]</TH>', tag="TH"),
+        _row('<TH ROWSPAN="2">과 목</TH>', '<TH COLSPAN="2">제 10 기 반기</TH>', '<TH COLSPAN="2">제 9 기 반기</TH>', tag="TH"),
+        _row("3개월", "누적", "3개월", "누적", tag="TH"),
+        _row("매출액", "10", "20", "8", "16"),
+        _row("당기순이익", "3", "5", "2", "4"),
+    ]
+    g = dd.grid(dd.parse_blocks(_table(*rows))[0].table)
+    assert dd._current_columns(g, 3, [], date(2016, 6, 30), 2, None) == ([1], [2], ["unverified_period"])
+    assert dd._prior_columns(g, 3, [], date(2016, 6, 30), 2, 2) == ([3], None)
+
+
+def test_column_selection_on_empty_grid():
+    assert dd._current_columns([], 0, [], date(2016, 12, 31), 4, None) == ([], [], ["no_value_cols"])
+    assert dd._prior_columns([], 0, [], date(2016, 12, 31), 4, 1) == ([], "prior_no_column")
+
+
 def test_statement_name_inside_a_sentence_is_not_a_heading():
     """'…요약포괄손익계산서는 다음과 같습니다' 뒤의 종속기업 표를 손익계산서로 읽지 않는다(083310 2016)."""
     assert dd._heading("연결대상 종속기업의 요약포괄손익계산서는 다음과 같습니다. (단위: 천원)") == (None, None)
