@@ -169,7 +169,7 @@ def sharadar_env() -> dict[str, str]:
     """Sharadar 직판 API 키 + opt_portfolio 를 import 할 PYTHONPATH.
 
     키는 다른 자격증명과 같이 Fernet Variables 에만 둔다. PYTHONPATH 는
-    weekly_price_adjust 가 kr-quant 에 쓰는 것과 같은 수법이다 — opt_portfolio
+    :func:`run_price_adjust` 가 swing-it 에 쓰는 것과 같은 수법이다 — opt_portfolio
     도 ro 마운트만 하고 pip install 하지 않으므로 src 레이아웃을 직접 가리킨다.
     ``/opt/airflow`` 를 함께 넣는 건 자식이 ``collectors.sharadar_bulk``·
     ``collectors.sharadar_build`` 를 ``python -m`` 으로 찾아야 하기 때문이다.
@@ -214,8 +214,8 @@ def run_collector(
 ) -> None:
     """콜렉터를 실행하고 그 출력을 태스크 로그로 스트리밍한다.
 
-    ``cwd``는 kr-quant 쪽 스크립트를 돌리는 DAG(weekly_price_adjust)가
-    ``/opt/kr-quant``를 쓰므로 인자로 받는다.
+    ``cwd``는 swing-it 쪽 스크립트를 돌리는 :func:`run_price_adjust` 가
+    ``/opt/swing-it``를 쓰므로 인자로 받는다.
 
     ``subprocess.run(cmd)``처럼 stdout을 넘겨주지 않으면 자식은 OS 레벨 fd 1에
     직접 쓰는데, Airflow의 캡처(``logging_mixin``)는 파이썬 레벨 ``sys.stdout``만
@@ -245,3 +245,21 @@ def run_collector(
         # 마스킹된 cmd로 던진다 — CalledProcessError.__str__가 cmd를 그대로 찍어
         # 원본을 넘기면 실패할 때마다 트레이스백에 DSN 비밀번호가 남는다(실측).
         raise subprocess.CalledProcessError(rc, _masked(cmd))
+
+
+def run_price_adjust() -> None:
+    """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 전량 다시 만든다.
+
+    ``daily_price_adjust``·``weekly_price_adjust``·``daily_finalize`` 의 ``rebuild_adjusted`` 태스크가
+    이 명령을 한 벌씩 들고 있었다 — swing-it 의 모듈 경로나 마운트 위치가 바뀌면 세 파일을 고쳐야 했다.
+    언제 도는지(무엇을 기다리는지)는 각 DAG 가 정하고, 무엇을 띄우는지만 여기 둔다.
+
+    Raises:
+        subprocess.CalledProcessError: ``price_adjust`` 가 0 이 아닌 코드로 끝났을 때(:func:`run_collector`).
+    """
+    run_collector(
+        [sys.executable, "-m", "swing_it.price_adjust", "--rebuild-db", "--db", timescale_dsn()],
+        # editable install 없이 swing_it 패키지를 찾도록 PYTHONPATH 주입 (src/ 레이아웃)
+        env={**os.environ, "PYTHONPATH": "/opt/swing-it/src"},
+        cwd="/opt/swing-it",
+    )

@@ -44,7 +44,14 @@ from datetime import timedelta
 import pendulum
 from airflow.decorators import dag, task
 
-from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector, timescale_dsn
+from _common import (
+    DAG_DEFAULT_ARGS,
+    DEFAULT_TASK_KW,
+    kiwoom_env,
+    run_collector,
+    run_price_adjust,
+    timescale_dsn,
+)
 
 
 @dag(
@@ -82,15 +89,8 @@ def daily_finalize() -> None:
     @task(**DEFAULT_TASK_KW)
     def rebuild_adjusted() -> None:
         """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 다시 만든다."""
-        # daily_price_adjust 와 같은 커맨드. 그쪽(16:55)은 T 를 잠정치로 만들었으므로 여기서 다시 만든다.
-        run_collector(
-            [
-                sys.executable, "-m", "swing_it.price_adjust",
-                "--rebuild-db", "--db", timescale_dsn(),
-            ],
-            env={**os.environ, "PYTHONPATH": "/opt/swing-it/src"},
-            cwd="/opt/swing-it",
-        )
+        # daily_price_adjust(16:55)는 T 를 잠정치로 만들었으므로, 확정치로 덮은 뒤 여기서 다시 만든다.
+        run_price_adjust()
 
     @task(retries=0, trigger_rule="all_done", execution_timeout=timedelta(minutes=10))
     def check_data_quality() -> None:
