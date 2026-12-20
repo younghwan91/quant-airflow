@@ -21,7 +21,7 @@ import time
 from kiwoom_client import KiwoomAPI
 
 from .config import mask_dsn
-from .kiwoom_cli import isolate_failure, open_session, sweep_exit_code
+from .kiwoom_cli import finish_sweep, isolate_failure, open_session
 from .settings import LIMITS
 from .storage import days_ago, default_db_path, fetchall, to_int, upsert_sector_index
 
@@ -229,13 +229,7 @@ def main() -> int:
         resume_depth=args.resume_depth,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} rows={stats['rows']:,}"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,}")
 
 
 if __name__ == "__main__":

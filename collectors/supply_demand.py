@@ -37,7 +37,7 @@ from typing import Any
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, isolate_failure, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     INVESTOR_COLUMNS,
     days_ago,
@@ -385,13 +385,7 @@ def main() -> int:
         api, con, stocks, days=args.days, resume=args.resume, max_pages=args.max_pages
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} rows={stats['rows']:,}"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,}")
 
 
 if __name__ == "__main__":
