@@ -19,6 +19,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import sqlite3
 import time
 
@@ -110,6 +111,33 @@ _REF_CODE = "005930"
 #: 장 마감(15:30 KST) 뒤 데이터 확정까지의 여유. 이 시각 전에는 오늘 봉을
 #: **미완성**으로 본다. daily_collection 이 16:00 에 도는 근거와 같은 값이다.
 _SESSION_CLOSE_HHMM = "1540"
+
+
+def last_complete_date(*, today: str | None = None, now_hhmm: str | None = None) -> str:
+    """일봉이 **완료됐을 수 있는** 마지막 날짜 ``YYYYMMDD`` — 그 뒤 날짜 행은 쓰지 않는다.
+
+    장 마감 여유(:data:`_SESSION_CLOSE_HHMM`) 뒤면 오늘, 그 전이면 어제(달력)다. 휴장·주말은
+    응답에 그날 봉이 없으니 달력 하루 전이면 충분하다.
+
+    **왜 필요한가.** 2026-12-07 Airflow 컨테이너를 KST 로 바꾼 뒤(4e84632) 화~토 06:30
+    ``daily_finalize`` 의 ``base_dt`` 가 UTC 전날에서 KST 오늘이 됐고, 키움은 장 전에도 오늘 날짜의
+    봉(전일 종가 그대로, 등락 0)을 준다. ``--update`` 가 아닌 경로엔 오늘 행 가드가 없어서 그 봉이
+    ``daily_bars``·``supply_demand``·``sector_index`` 에 오늘 날짜로 들어갔다(12-08 화 업종 130행 =
+    12-07 + 12-08, 목·금 260행). 16:00 수집이 덮기 전 07:43 swing-it 모의매매가 그 행을 최신 거래일로
+    읽어 12-08~12-11 장부가 오늘 날짜·지수 수익률 0.0 으로 찍히고 전 거래일은 빠졌다.
+
+    Args:
+        today: 오늘 ``YYYYMMDD``(테스트 주입용). 비우면 시스템 시각(컨테이너 TZ=Asia/Seoul).
+        now_hhmm: 현재 시각 ``HHMM``(테스트 주입용). 비우면 시스템 시각.
+
+    Returns:
+        완료됐을 수 있는 마지막 날짜 ``YYYYMMDD``.
+    """
+    today = today or time.strftime("%Y%m%d")
+    now_hhmm = now_hhmm or time.strftime("%H%M")
+    if now_hhmm >= _SESSION_CLOSE_HHMM:
+        return today
+    return (_dt.datetime.strptime(today, "%Y%m%d") - _dt.timedelta(days=1)).strftime("%Y%m%d")
 
 
 def _market_latest_date(
