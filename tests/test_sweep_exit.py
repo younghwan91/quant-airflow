@@ -26,6 +26,7 @@ from collectors.kiwoom_cli import sweep_exit_code
 from collectors.storage import connect
 
 _STOCKS = [{"code": f"00{i:03d}0", "name": f"종목{i}", "market": "거래소"} for i in range(10)]
+_SECTORS = [{"code": "001", "name": "종합(KOSPI)"}, {"code": "101", "name": "종합(KOSDAQ)"}]
 
 
 # ------------------------------------------------------------- sweep_exit_code
@@ -51,21 +52,28 @@ def test_sweep_exit_code(stats, expected):
 # ------------------------------------------------------- main() 이 1 을 돌려준다
 
 
-class _DeadTR:
+def _raising_api(make_exc):
+    """어떤 TR 을 불러도 ``make_exc()`` 를 던지는 가짜 API."""
+
+    class _TR:
+        def __getattr__(self, name):
+            def _raise(**kwargs):
+                raise make_exc()
+            return _raise
+
+    class _Api:
+        def __getattr__(self, name):
+            return _TR()
+
+        def close(self):
+            pass
+
+    return _Api()
+
+
+def _dead_api():
     """어떤 TR 을 불러도 8005(토큰 무효) — 로그인은 됐는데 요청마다 거절되는 상황."""
-
-    def __getattr__(self, name):
-        def _raise(**kwargs):
-            raise KiwoomAPIError(3, "[8005:Token이 유효하지 않습니다]")
-        return _raise
-
-
-class _DeadApi:
-    def __getattr__(self, name):
-        return _DeadTR()
-
-    def close(self):
-        pass
+    return _raising_api(lambda: KiwoomAPIError(3, "[8005:Token이 유효하지 않습니다]"))
 
 
 def _patch_sweep(monkeypatch, module, api, argv):
@@ -75,18 +83,21 @@ def _patch_sweep(monkeypatch, module, api, argv):
     monkeypatch.setattr("sys.argv", [module.__name__, *argv])
 
 
+def _patch_sector_sweep(monkeypatch, api):
+    con = connect(":memory:")
+    monkeypatch.setattr(sector_index, "open_session", lambda args: (con, api))
+    monkeypatch.setattr(sector_index, "fetch_sector_list", lambda api: list(_SECTORS))
+    monkeypatch.setattr("sys.argv", ["sector_index", "--db", ":memory:"])
+
+
 @pytest.mark.parametrize("module", [short_credit, daily_bars, listed_shares, supply_demand, combined])
 def test_stock_sweep_main_returns_1_when_every_request_fails(monkeypatch, module):
-    _patch_sweep(monkeypatch, module, _DeadApi(), ["--db", ":memory:"])
+    _patch_sweep(monkeypatch, module, _dead_api(), ["--db", ":memory:"])
     assert module.main() == 1
 
 
 def test_sector_index_main_returns_1_when_every_request_fails(monkeypatch):
-    monkeypatch.setattr(sector_index, "connect", lambda db: connect(":memory:"))
-    monkeypatch.setattr(sector_index, "make_api", lambda **kw: _DeadApi())
-    monkeypatch.setattr(sector_index, "fetch_sector_list",
-                        lambda api: [{"code": "001", "name": "종합(KOSPI)"}, {"code": "101", "name": "종합(KOSDAQ)"}])
-    monkeypatch.setattr("sys.argv", ["sector_index", "--db", ":memory:"])
+    _patch_sector_sweep(monkeypatch, _dead_api())
     assert sector_index.main() == 1
 
 
@@ -109,6 +120,44 @@ class _OneBadApi:
 def test_daily_bars_main_stays_0_on_isolated_failure(monkeypatch):
     _patch_sweep(monkeypatch, daily_bars, _OneBadApi(), ["--db", ":memory:"])
     assert daily_bars.main() == 0
+
+
+# ------------------------------------------- 실패 줄 형식 (운영 로그에서 grep 하는 줄)
+
+
+_LONG_MSG = "[8005:Token이 유효하지 않습니다] " + "x" * 60   # 50자에서 잘리는지 본다
+
+_FAILURES = [
+    pytest.param(lambda: KiwoomAPIError(3, _LONG_MSG), "  ⚠️ {label}: rc=3 " + _LONG_MSG[:50], id="kiwoom"),
+    pytest.param(lambda: ValueError("boom"), "  💥 {label}: ValueError: boom", id="other"),
+]
+
+def _failure_lines(out):
+    return [line for line in out.splitlines() if line.startswith(("  ⚠️", "  💥"))]
+
+
+@pytest.mark.parametrize("module", [short_credit, daily_bars, listed_shares, supply_demand, combined])
+@pytest.mark.parametrize("make_exc, line", _FAILURES)
+def test_stock_sweep_logs_one_line_per_failed_stock(monkeypatch, capsys, module, make_exc, line):
+    _patch_sweep(monkeypatch, module, _raising_api(make_exc), ["--db", ":memory:"])
+    if module is supply_demand:
+        # ka10059 는 TR 메서드가 아니라 api 의 저수준 요청 경로로 페이지를 넘긴다 — 그 자리에서 던진다
+        def _raise(*args, **kwargs):
+            raise make_exc()
+        monkeypatch.setattr(supply_demand, "_fetch_investor_flow_pages", _raise)
+    assert module.main() == 1
+    out = capsys.readouterr().out
+    assert _failure_lines(out) == [line.format(label=f"{s['code']} {s['name']}") for s in _STOCKS]
+    assert f"fail={len(_STOCKS)}" in out
+
+
+@pytest.mark.parametrize("make_exc, line", _FAILURES)
+def test_sector_sweep_logs_one_line_per_failed_sector(monkeypatch, capsys, make_exc, line):
+    _patch_sector_sweep(monkeypatch, _raising_api(make_exc))
+    assert sector_index.main() == 1
+    out = capsys.readouterr().out
+    assert _failure_lines(out) == [line.format(label=f"{s['code']} {s['name']}") for s in _SECTORS]
+    assert f"fail={len(_SECTORS)}" in out
 
 
 # ------------------------------------------------------------- 빈 유니버스 (H-02)
