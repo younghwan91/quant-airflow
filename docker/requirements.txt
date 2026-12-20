@@ -1,9 +1,9 @@
 psycopg2-binary>=2.9
-# 2026-12-07 재빌드 때 핀: CI 가 검증한 버전으로 고정한다(>= 하한이면 재빌드 시점마다 다른 버전이 들어온다).
-kiwoom-client==0.5.0
+# 2026-12-21 재빌드 때 핀: CI 가 검증한 버전으로 고정한다(>= 하한이면 재빌드 시점마다 다른 버전이 들어온다).
+kiwoom-client==0.7.1
 # swing-it(/opt/swing-it 마운트)이 선언한 코어. 2026-09-14 price_adjust 가 import 해서 DAG 가 죽은 뒤(operations.md)
-# 이미지에 없던 것을 넣는다. 핀 고정 — swing-it pyproject 의 핀과 같이 올린다.
-krx-quant-core==0.6.2
+# 이미지에 없던 것을 넣는다. 핀 고정 — swing-it pyproject 의 핀과 같이 올린다(swing-it 0.10.0; 0.10.1 은 kiwoom-client 상한만 <0.8 로 올린 패치).
+krx-quant-core==0.10.1
 # krx-news-client는 아직 PyPI 미배포 — 배포되면 이 줄을 krx-news-client>=x.y로 바꾼다.
 # ⚠️ @main 이 아니라 **커밋 SHA로 핀한다.** @main 이면 이 파일 내용이 안 바뀌어
 # `COPY requirements.txt` → `RUN pip install` 레이어가 도커 캐시에 그대로 걸리고,
