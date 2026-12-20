@@ -76,15 +76,15 @@ def _dead_api():
     return _raising_api(lambda: KiwoomAPIError(3, "[8005:Token이 유효하지 않습니다]"))
 
 
-def _patch_sweep(monkeypatch, module, api, argv):
-    con = connect(":memory:")
+def _patch_sweep(monkeypatch, module, api, argv, con=None):
+    con = con or connect(":memory:")
     monkeypatch.setattr(module, "open_session", lambda args: (con, api))
     monkeypatch.setattr(module, "build_universe", lambda api, con, args: list(_STOCKS))
     monkeypatch.setattr("sys.argv", [module.__name__, *argv])
 
 
-def _patch_sector_sweep(monkeypatch, api):
-    con = connect(":memory:")
+def _patch_sector_sweep(monkeypatch, api, con=None):
+    con = con or connect(":memory:")
     monkeypatch.setattr(sector_index, "open_session", lambda args: (con, api))
     monkeypatch.setattr(sector_index, "fetch_sector_list", lambda api: list(_SECTORS))
     monkeypatch.setattr("sys.argv", ["sector_index", "--db", ":memory:"])
@@ -120,6 +120,62 @@ class _OneBadApi:
 def test_daily_bars_main_stays_0_on_isolated_failure(monkeypatch):
     _patch_sweep(monkeypatch, daily_bars, _OneBadApi(), ["--db", ":memory:"])
     assert daily_bars.main() == 0
+
+
+# ------------------------------------------- 요약 줄 형식 (스윕 여섯 개의 마지막 줄)
+
+
+class _Closable:
+    """``close()`` 횟수만 세는 가짜 api·con."""
+
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
+_SUMMARIES = [
+    pytest.param(combined, {"done": 2630, "skipped": 5, "failed": 3, "daily_rows": 39450, "sd_rows": 39411},
+                 "✅ 완료: done=2630 skip=5 fail=3 | 일봉 39,450행 수급 39,411행", id="combined"),
+    pytest.param(daily_bars, {"done": 2630, "skipped": 5, "failed": 3, "rows": 13190, "events": 1204},
+                 "✅ 완료: done=2630 skip=5 fail=3 rows=13,190 events=1,204", id="daily_bars"),
+    pytest.param(supply_demand, {"done": 2630, "skipped": 5, "failed": 3, "rows": 13190},
+                 "✅ 완료: done=2630 skip=5 fail=3 rows=13,190", id="supply_demand"),
+    pytest.param(short_credit, {"done": 2630, "skipped": 5, "failed": 3, "ss_rows": 26300, "cb_rows": 26301},
+                 "✅ 완료: done=2630 skip=5 fail=3 | 공매도 26,300행 신용 26,301행", id="short_credit"),
+    pytest.param(sector_index, {"done": 60, "skipped": 5, "failed": 0, "rows": 1455},
+                 "✅ 완료: done=60 skip=5 fail=0 rows=1,455", id="sector_index"),
+    # listed_shares 는 건너뛰기가 없어 ``skip=`` 을 찍지 않는다
+    pytest.param(listed_shares, {"done": 2630, "failed": 3, "rows": 2630},
+                 "✅ 완료: done=2630 fail=3 rows=2,630", id="listed_shares"),
+]
+
+
+@pytest.mark.parametrize("module, stats, line", _SUMMARIES)
+def test_sweep_main_closes_session_and_prints_summary_line(monkeypatch, capsys, module, stats, line):
+    """``main()`` 의 끝: api·con 을 한 번씩 닫고, 빈 줄 뒤 요약 한 줄을 찍고, 종료코드를 돌려준다."""
+    api, con = _Closable(), _Closable()
+    if module is sector_index:
+        _patch_sector_sweep(monkeypatch, api, con)
+    else:
+        _patch_sweep(monkeypatch, module, api, ["--db", ":memory:"], con)
+    monkeypatch.setattr(module, "collect", lambda *args, **kwargs: dict(stats))
+
+    assert module.main() == 0
+    assert (api.closed, con.closed) == (1, 1)
+    assert capsys.readouterr().out.endswith(f"\n\n{line}\n")   # 요약 앞에 빈 줄 하나
+
+
+def test_sweep_main_summary_line_precedes_failure_verdict(monkeypatch, capsys):
+    """실패율이 넘친 런: 요약 줄 다음에 ``❌`` 판정 줄이 오고 1 로 끝난다."""
+    _patch_sweep(monkeypatch, supply_demand, _Closable(), ["--db", ":memory:"], _Closable())
+    monkeypatch.setattr(supply_demand, "collect",
+                        lambda *args, **kwargs: {"done": 0, "skipped": 0, "failed": 10, "rows": 0})
+
+    assert supply_demand.main() == 1
+    assert capsys.readouterr().out.endswith(
+        "\n✅ 완료: done=0 skip=0 fail=10 rows=0\n❌ 실패율 10/10 > 20% — 비정상 종료\n")
 
 
 # ------------------------------------------- 실패 줄 형식 (운영 로그에서 grep 하는 줄)

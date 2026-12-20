@@ -26,7 +26,7 @@ from typing import Any
 
 from kiwoom_client import KiwoomAPI
 
-from .kiwoom_cli import add_common_args, build_universe, isolate_failure, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     days_ago,
     fetchall,
@@ -407,13 +407,7 @@ def main() -> int:
         resume=args.resume, update=args.update, raw=args.raw, base_dt=args.base_dt,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} rows={stats['rows']:,} events={stats['events']:,}"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,} events={stats['events']:,}")
 
 
 if __name__ == "__main__":

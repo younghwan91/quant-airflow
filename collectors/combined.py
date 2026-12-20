@@ -23,7 +23,7 @@ import time
 
 from kiwoom_client import KiwoomAPI
 
-from .kiwoom_cli import add_common_args, build_universe, isolate_failure, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     date_days_ago,
     days_ago,
@@ -205,19 +205,12 @@ def main() -> int:
         resume=args.resume, update=args.update,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} | 일봉 {stats['daily_rows']:,}행 "
-        f"수급 {stats['sd_rows']:,}행"
-    )
-
     # 개별 종목 실패는 collect()가 이미 격리해서 처리하지만, 실패율이 높으면
     # (예: 스키마 드리프트처럼 전종목이 같은 이유로 실패) 파이프라인 전체가
     # 실패했다고 봐야 함 — Airflow 등 호출자가 감지할 수 있도록 exit code로 신호.
     # 문턱(20%)은 다른 키움 스윕과 같은 헬퍼로 공유한다(감사 H-01).
-    return sweep_exit_code(stats)
+    return finish_sweep(
+        api, con, stats, f"| 일봉 {stats['daily_rows']:,}행 수급 {stats['sd_rows']:,}행")
 
 
 if __name__ == "__main__":

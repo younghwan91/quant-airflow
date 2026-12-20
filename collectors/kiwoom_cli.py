@@ -12,7 +12,7 @@
 "일부러 다르게 준 인자" 로 드러난다.
 
 ``sector_index`` 는 종목이 아니라 업종을 도므로 인자·유니버스·배너는 공유하지 않고
-세션(:func:`open_session`)·실패 격리(:func:`isolate_failure`)·종료코드(:func:`sweep_exit_code`)만 쓴다.
+세션(:func:`open_session`)·실패 격리(:func:`isolate_failure`)·마무리(:func:`finish_sweep`)만 쓴다.
 """
 
 from __future__ import annotations
@@ -193,3 +193,23 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
         print(f"❌ 실패율 {failed}/{attempted} > {max_fail_ratio:.0%} — 비정상 종료", flush=True)
         return 1
     return 0
+
+
+def finish_sweep(api: Any, con: Any, stats: SweepStats, detail: str, *, show_skip: bool = True) -> int:
+    """스윕의 끝 — :func:`open_session` 의 짝. 세션을 닫고 ``✅ 완료`` 요약 한 줄을 찍은 뒤 종료코드를 돌려준다.
+
+    Args:
+        api: 닫을 키움 API 클라이언트.
+        con: 닫을 DB 연결.
+        stats: ``done``·``failed`` 카운터(``show_skip`` 이면 ``skipped`` 도).
+        detail: 요약 줄 끝에 붙일 행 수 조각(예: ``rows=1,234``).
+        show_skip: ``skip=`` 을 찍을지. ``listed_shares`` 는 건너뛰기가 없어 끈다.
+
+    Returns:
+        :func:`sweep_exit_code` 의 종료코드(0 정상, 1 비정상).
+    """
+    api.close()
+    con.close()
+    skip = f" skip={stats['skipped']}" if show_skip else ""
+    print(f"\n✅ 완료: done={stats['done']}{skip} fail={stats['failed']} {detail}")
+    return sweep_exit_code(stats)
