@@ -247,6 +247,16 @@ def run_collector(
         raise subprocess.CalledProcessError(rc, _masked(cmd))
 
 
+def run_news_dart() -> None:
+    """DART 공시 수집(``collectors.news_dart``, :func:`dart_env` 키 풀) — ``daily_news``·``premarket_news_judgment`` 공용."""
+    run_collector([sys.executable, "-m", "collectors.news_dart", "--db", timescale_dsn()], env=dart_env())
+
+
+def run_news_judge() -> None:
+    """기사·공시 LLM 판정(``collectors.news_judge``, :func:`claude_env`) — 트리거 규칙은 각 DAG 에 둔다."""
+    run_collector([sys.executable, "-m", "collectors.news_judge", "--db", timescale_dsn()], env=claude_env())
+
+
 def run_price_adjust() -> None:
     """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 전량 다시 만든다.
 
