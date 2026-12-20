@@ -85,6 +85,8 @@ Airflow(LocalExecutor) DAG 23개 가운데 20개가 스케줄로 동작합니다
 
 전체 DAG 일정과 테이블 목록은 [가이드의 수집 목록](docs/guide.md#무엇을-수집하나)에서, 하루 시간표와 모듈 호출 관계는 [`ARCHITECTURE.md`](ARCHITECTURE.md)에서 확인할 수 있습니다.
 
+재무제표 쪽은 [fin-checkup](https://github.com/younghwan91/fin-checkup) 이 맡습니다 — DART 키 없이 재무비율 17개를 계산식과 함께 읽는 MCP 서버입니다.
+
 ## 읽을 때 주의할 점
 
 - **잠정치와 확정치**: 평일 16:00 수집값은 잠정치입니다. 다음 날 새벽 `daily_finalize`가 확정치로 덮어쓰고 조정주가를 다시 계산합니다.
