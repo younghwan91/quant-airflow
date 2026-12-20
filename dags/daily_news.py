@@ -17,12 +17,10 @@ krx-news-client(pip, 서버 아님 — kiwoom-client와 같은 클라이언트 �
 
 from __future__ import annotations
 
-import sys
-
 import pendulum
 from airflow.decorators import dag, task
 
-from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, claude_env, dart_env, run_collector, timescale_dsn
+from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, run_news_dart, run_news_judge
 
 
 @dag(
@@ -40,20 +38,14 @@ def daily_news() -> None:
     @task(**DEFAULT_TASK_KW)
     def collect_dart_disclosures() -> None:
         """DART 공시를 ``disclosures`` 에 수집한다."""
-        run_collector([
-            sys.executable, "-m", "collectors.news_dart",
-            "--db", timescale_dsn(),
-        ], env=dart_env())
+        run_news_dart()
 
     # DART 수집이 실패해도 이미 쌓인 공시·기사 판정은 돈다 — 런 자체는 실패 태스크로 빨갛게 남는다.
     # (토스 collect_toss_news 는 2026-12-07 제거, #62 — 토스가 2026-10-30~ 비브라우저 요청을 막는다.)
     @task(**{**DEFAULT_TASK_KW, "trigger_rule": "all_done"})
     def judge_news() -> None:
         """수집된 기사·공시를 ``collectors.news_judge`` 로 판정한다(상류가 실패해도 돈다)."""
-        run_collector([
-            sys.executable, "-m", "collectors.news_judge",
-            "--db", timescale_dsn(),
-        ], env=claude_env())
+        run_news_judge()
 
     collect_dart_disclosures() >> judge_news()
 
