@@ -3,7 +3,8 @@
 매일 수집(``short_credit``)은 최근 창만 받는다 — 공매도 2024-05~, 신용 2026-02~(ka10013 을 ``dt="0"`` 으로
 불러 최근 100행만 온다). 2026-10-13 실측으로 세 TR 모두 과거 기준일을 받는다:
 
-- ``ka10014`` 공매도: ``strt_dt``~``end_dt`` 구간(한 번에 ~1년 — 300일 창으로 나눈다).
+- ``ka10014`` 공매도: ``strt_dt``~``end_dt`` 구간(한 번에 ~1년 — 300일 창으로 나눈다). 공매도가 0 인 날은 행이 없다 —
+  빈 창은 상장 전이 아니라 공매도 금지(2023-11-06~2025-03-30, 300일보다 길다)일 수 있어 원주가 첫날까지 계속 내려간다.
 - ``ka10013`` 신용: ``dt``=기준일 → 그날까지 100거래일. 가장 오래된 날 전날을 다음 기준일로 거슬러 간다.
 - ``ka90013`` 프로그램: ``date``=기준일 → 20거래일. 응답은 매수·매도·순매수 합계뿐(차익·비차익 분리 없음),
   금액은 백만원(005930 2016-12-29 매수 48,155주 × 1,796,000 ≈ 86,484).
@@ -41,7 +42,10 @@ from .storage import (
 
 SINCE = "20160901"
 SHORT_WINDOW_DAYS = 300
-MARKERS = {"short": "kiwoom_short_2016", "credit": "kiwoom_credit_2016", "program": "kiwoom_program_2016"}
+# 공매도 마커는 v2 다. 옛 ``kiwoom_short_2016``(2026-10-13~14, 2,625종목)은 빈 창에서 멈추던 판이 찍어서 금지 구간
+# 앞이 빈 종목도 "끝" 으로 남아 있다(300일 넘게 비는 종목 1,185, 2026-12-24 실측). 옛 마커는 지우지 않고 이름을 바꿔 다시
+# 돈다 — 기존 최소 날짜 전날부터라 이미 찬 종목은 0~1콜, 전 종목 약 11,200콜(0.9 req/s 로 ~3.5시간).
+MARKERS = {"short": "kiwoom_short_2016_v2", "credit": "kiwoom_credit_2016", "program": "kiwoom_program_2016"}
 PROGRAM_COLUMNS = ["code", "date", "close", "volume", "prm_sell_amt", "prm_buy_amt", "prm_net_amt",
                    "prm_sell_qty", "prm_buy_qty", "prm_net_qty", "stex_tp", "source"]
 
@@ -176,6 +180,7 @@ def collect(api: Any, con: Any, codes: list[str], what: list[str], *, since: str
         ``codes``·``failed``·``short``·``credit``·``program`` 건수 dict.
     """
     today = time.strftime("%Y%m%d")
+    listed = _first_dates(con, "daily_bars_raw") if "short" in what else {}
     first = {w: _first_dates(con, t) for w, t in
              (("short", "short_selling"), ("credit", "credit_balance"), ("program", "program_trading")) if w in what}
     done = {w: checked_codes(con, MARKERS[w]) for w in what}
@@ -187,12 +192,10 @@ def collect(api: Any, con: Any, codes: list[str], what: list[str], *, since: str
         try:
             if "short" in what and code not in done["short"]:
                 recs = []
-                for lo, hi in short_windows(since, ss_until):
+                # 원주가 첫날(없으면 since)까지 전부 돈다 — 빈 창에서 멈추지 않는다(모듈 docstring)
+                for lo, hi in short_windows(max(since, listed.get(code, since)), ss_until):
                     resp = api.short_selling.short_selling_trend(stk_cd=code, tm_tp="1", strt_dt=lo, end_dt=hi)
-                    page = _build_ss_records(code, resp, lo, today)
-                    if not page:
-                        break        # 그 창에 거래가 없다 = 상장 전
-                    recs.extend(r for r in page if r[1] <= hi)
+                    recs.extend(r for r in _build_ss_records(code, resp, lo, today) if r[1] <= hi)
                 stats["short"] += upsert_short_selling(con, recs)
                 mark_checked(con, MARKERS["short"], [code], today)
             if "credit" in what and code not in done["credit"]:
