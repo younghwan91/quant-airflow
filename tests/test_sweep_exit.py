@@ -45,6 +45,8 @@ _SECTORS = [{"code": "001", "name": "종합(KOSPI)"}, {"code": "101", "name": "�
     ({"done": 65, "failed": 0, "rows": 455}, 0),
     ({"done": 2638, "skipped": 0, "failed": 1, "empty": 2638}, 1),   # 응답이 전부 비었다(원천 장애·키 변경)
     ({"done": 2, "skipped": 2636, "failed": 0, "empty": 2}, 0),      # catchup: 상장 직후 2종목만 불렀다
+    ({"done": 2638, "skipped": 0, "failed": 0, "unpaired": 2638}, 1),  # 일봉만 오고 수급이 전부 빠졌다
+    ({"done": 2638, "skipped": 0, "failed": 1, "unpaired": 3}, 0),
     ({"done": 2, "skipped": 0, "failed": 1}, 1),         # ETF 3종목 중 하나가 빠짐 — 의도한 빨강
 ])
 def test_sweep_exit_code(stats, expected):

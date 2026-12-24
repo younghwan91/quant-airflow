@@ -171,7 +171,8 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
     게 아니다 — 로그인은 됐는데 요청마다 ``8005`` 면 ``done=0 fail=2638`` 이 exit 0 이었다
     (감사 H-01, CLAUDE.md §5). 1 을 돌려주는 경우:
 
-    - 시도(``done + failed``) 중 실패 비율이 ``max_fail_ratio`` 초과
+    - 시도(``done + failed``) 중 실패 비율이 ``max_fail_ratio`` 초과 — 일봉만 오고 수급이 빠진 종목(``unpaired``,
+      ``combined`` 만 센다)도 실패로 친다
     - 시도도 건너뜀(``skipped``)도 0 — 아무것도 안 했는데 성공으로 끝난 런
     - 응답이 통째로 빈 종목(``empty``, ``combined`` 만 센다)이 유니버스의 ``max_fail_ratio`` 초과 — 원천 장애·응답 키 변경
 
@@ -183,7 +184,7 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
     ``done=0 skip=2638``)은 정상이므로 0 이다.
 
     Args:
-        stats: ``done``·``failed``·``skipped``·``empty`` 카운터(없는 키는 0).
+        stats: ``done``·``failed``·``skipped``·``unpaired``·``empty`` 카운터(없는 키는 0).
         max_fail_ratio: 실패로 볼 실패율 문턱.
 
     Returns:
@@ -194,8 +195,9 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
     if attempted == 0 and not skipped:
         print("❌ 시도한 대상이 0건 — 빈 스윕을 성공으로 넘기지 않는다(CLAUDE.md §5)", flush=True)
         return 1
-    if attempted and failed / attempted > max_fail_ratio:
-        print(f"❌ 실패율 {failed}/{attempted} > {max_fail_ratio:.0%} — 비정상 종료", flush=True)
+    bad = failed + stats.get("unpaired", 0)
+    if attempted and bad / attempted > max_fail_ratio:
+        print(f"❌ 실패율 {bad}/{attempted} > {max_fail_ratio:.0%} — 비정상 종료", flush=True)
         return 1
     empty = stats.get("empty", 0)
     if empty and empty / (attempted + skipped) > max_fail_ratio:

@@ -123,7 +123,8 @@ $V/python -m pytest -q
 ```bash
 set -a; . ~/git/quant-airflow/.env; set +a
 tail -40 ~/logs/quant-airflow/daily_health_check.log   # 11:35·18:10 헬스체크(⚠️ 줄)
-tail ~/logs/quant-airflow/alerts.log                   # 웹훅 URL 이 없으면 알림은 여기에만 쌓인다
+tail ~/logs/quant-airflow/alerts.log                   # 웹훅 URL 이 없으면 알림은 여기(호스트 크론·헬스체크)와
+tail ~/git/quant-airflow/logs/alerts.log               # 여기(Airflow 태스크 실패)에만 쌓인다
 docker exec quant-airflow-airflow-scheduler-1 airflow dags list-import-errors
 docker exec quant-airflow-timescaledb-replica-1 psql -U "$TIMESCALE_USER" -d "$TIMESCALE_DB" -Atc "select ..."
 docker exec quant-airflow-airflow-meta-db-1 psql -U "$AIRFLOW_META_USER" -d "$AIRFLOW_META_DB" -Atc "select ..."

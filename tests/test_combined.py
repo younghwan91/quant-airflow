@@ -284,19 +284,52 @@ def _sweep(monkeypatch, tmp_path, by_code, **kwargs):
 
 
 @pytest.mark.parametrize("supply", [[0], [1], []], ids=["오늘 행뿐", "하루뿐", "빈 응답"])
-def test_short_supply_response_fails_the_stock_but_keeps_its_rows(monkeypatch, tmp_path, supply):
+def test_short_supply_response_is_counted_and_keeps_the_bars(monkeypatch, tmp_path, supply):
     """2026-12-18 06:30: 일봉 10,549행 · 수급 2,638행(종목당 하루)인데 done=2638 로 초록이었다."""
     from collectors.kiwoom_cli import sweep_exit_code
 
     stats, con = _sweep(monkeypatch, tmp_path, {"005930": ([_ago(0), _ago(1), _ago(2)], [_ago(n) for n in supply])})
 
-    assert (stats["done"], stats["failed"]) == (0, 1) and sweep_exit_code(stats) == 1
+    assert (stats["done"], stats["failed"], stats["unpaired"], stats["empty"]) == (1, 0, 1, 0)
+    assert sweep_exit_code(stats) == 1, "수급이 전 종목에서 빠졌는데 초록이다"
     assert {r[0] for r in con.execute("SELECT date FROM daily_bars")} == {_ago(1), _ago(2)}, "받은 일봉까지 버렸다"
 
 
-def test_missing_bars_fail_the_stock_too(monkeypatch, tmp_path):
-    stats, _ = _sweep(monkeypatch, tmp_path, {"005930": ([_ago(0)], [_ago(0), _ago(1)])})
-    assert stats["failed"] == 1
+@pytest.mark.parametrize("bars", [[0], []], ids=["오늘 행뿐", "빈 응답"])
+def test_missing_bars_fail_the_stock(monkeypatch, tmp_path, bars):
+    stats, _ = _sweep(monkeypatch, tmp_path, {"005930": ([_ago(n) for n in bars], [_ago(0), _ago(1)])})
+    assert (stats["done"], stats["failed"], stats["unpaired"]) == (0, 1, 0)
+
+
+@pytest.mark.parametrize("supply, flag, expected", [
+    ([], [], 1), ([], ["--supply-gaps-ok"], 0), ([0], ["--supply-gaps-ok"], 0),
+], ids=["16:00 런", "06:30 런·빈 응답", "06:30 런·오늘 행뿐"])
+def test_supply_gaps_only_pass_when_the_caller_says_so(monkeypatch, tmp_path, capsys, supply, flag, expected):
+    """06:30 은 수급이 빠져도 조정주가를 만들어야 한다(07:43 모의매매) — 빠진 수급은 data_checks 가 잡는다."""
+    import collectors.combined as cb
+    from collectors.storage import connect
+
+    api = _PairApi({"005930": ([_ago(1), _ago(2)], [_ago(n) for n in supply])})
+    api.close = lambda: None
+    monkeypatch.setattr(cb, "last_complete_date", lambda: _ago(1))
+    monkeypatch.setattr(cb, "open_session", lambda args: (connect(str(tmp_path / "m.db")), api))
+    monkeypatch.setattr(cb, "build_universe", lambda *a: [{"code": "005930", "name": "삼성전자"}])
+    monkeypatch.setattr("sys.argv", ["combined", "--daily-days", "3", "--sd-days", "3", *flag])
+    assert cb.main() == expected
+    assert "수급누락 1종목" in capsys.readouterr().out
+
+
+def test_missing_bars_fail_even_when_supply_gaps_are_ok(monkeypatch, tmp_path):
+    import collectors.combined as cb
+    from collectors.storage import connect
+
+    api = _PairApi({"005930": ([], [_ago(1)])})
+    api.close = lambda: None
+    monkeypatch.setattr(cb, "last_complete_date", lambda: _ago(1))
+    monkeypatch.setattr(cb, "open_session", lambda args: (connect(str(tmp_path / "m.db")), api))
+    monkeypatch.setattr(cb, "build_universe", lambda *a: [{"code": "005930", "name": "삼성전자"}])
+    monkeypatch.setattr("sys.argv", ["combined", "--daily-days", "3", "--sd-days", "3", "--supply-gaps-ok"])
+    assert cb.main() == 1
 
 
 def test_normal_shapes_are_not_failures(monkeypatch, tmp_path):
@@ -333,5 +366,5 @@ def test_mismatched_stocks_still_flush_in_chunks(monkeypatch, tmp_path):
     writes = []
     real = cb.upsert_daily_bars
     monkeypatch.setattr(cb, "upsert_daily_bars", lambda con, recs: writes.append(len(recs)) or real(con, recs))
-    stats, _ = _sweep(monkeypatch, tmp_path, {f"0000{i}0": ([_ago(1)], [_ago(0)]) for i in range(1, 6)})
+    stats, _ = _sweep(monkeypatch, tmp_path, {f"0000{i}0": ([_ago(2)], [_ago(1), _ago(2)]) for i in range(1, 6)})
     assert stats["failed"] == 5 and writes == [2, 2, 1]
