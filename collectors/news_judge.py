@@ -290,11 +290,13 @@ def parse_judgment(llm_response: str) -> Judgment | None:
 def _pending_items(con: Any, since: str) -> list[tuple[str, str, NewsItem]]:
     """(source_type, source_id, item-dict) — 아직 현재 PROMPT_VERSION 판단이 없는 것만.
 
-    ``since``는 ISO 날짜(``YYYY-MM-DD``, ``published_at``이 저장된
+    ``since``는 KST 자정의 ISO 시각(``YYYY-MM-DDT00:00:00+09:00``, ``published_at``이 저장된
     ``datetime.isoformat()`` 형식과 같은 자릿수 규칙 — news_dart.py/news_toss.py의
     ``d.published_at.isoformat()``)로, ``published_at >= since`` 문자열 비교가
     올바르게 동작하려면 두 값이 같은 ISO 8601 자리수 순서를 따라야 한다(bare
-    ``YYYYMMDD``는 대시가 없어 문자열 비교가 어긋난다). 이 하한이 없으면 첫
+    ``YYYYMMDD``는 대시가 없어 문자열 비교가 어긋난다). 오프셋을 빼면 Postgres 는 세션 시간대(UTC)
+    자정으로 읽어 하한 날의 공시(``published_at`` = 00:00 KST = 전날 15:00 UTC)가 통째로 빠진다
+    (2026-12-24 실측). 이 하한이 없으면 첫
     배포 때 기존 히스토리 전체가 오늘 날짜의 knowledge_date로 영구 기록된다
     (스펙 "백필 범위", CLAUDE.md §3 lookahead 오염과 같은 부류).
 
@@ -312,7 +314,7 @@ def _pending_items(con: Any, since: str) -> list[tuple[str, str, NewsItem]]:
 
     Args:
         con: sqlite3 또는 psycopg2 연결.
-        since: ``YYYY-MM-DD`` — ``published_at`` 하한(포함).
+        since: ``YYYY-MM-DDT00:00:00+09:00`` — ``published_at`` 하한(포함).
 
     Returns:
         ``(source_type, source_id, item)`` 목록 — 공시가 먼저, 뉴스가 뒤.
@@ -657,8 +659,8 @@ def collect(
     today_dt = datetime.strptime(today, "%Y%m%d")
     cutoff = (today_dt - timedelta(days=STALE_LOOKBACK_DAYS)).strftime("%Y%m%d")
     # 새로 들어오는 항목만 판단한다(스펙 "백필 범위") — since는 published_at(ISO datetime
-    # 문자열)과 문자열 비교되므로 대시 포함 ISO 날짜(YYYY-MM-DD)여야 한다.
-    since = (today_dt - timedelta(days=PENDING_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    # 문자열)과 비교되므로 대시와 KST 오프셋이 있는 ISO 시각이어야 한다(_pending_items 참고).
+    since = (today_dt - timedelta(days=PENDING_LOOKBACK_DAYS)).strftime("%Y-%m-%dT00:00:00+09:00")
     stats = dict.fromkeys(
         ("target", "judged", "parse_failures", "api_failures", "batch_errors", "in_flight", *USAGE_FIELDS), 0)
 
