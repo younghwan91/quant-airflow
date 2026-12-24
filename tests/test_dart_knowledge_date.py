@@ -109,3 +109,55 @@ def test_filed_dates_reads_periodic_rows_from_sqlite(tmp_path, monkeypatch):
 
     rows = _rows(monkeypatch, knowledge_date="avail", filed_dates=filed)
     assert {r[0]: r[3] for r in rows} == {"000020": "20180620", "000030": "20180515"}
+
+
+# ── 비12월 결산: period 는 회계분기 라벨이라 avail 이 분기가 끝나기도 전이다 ──────────
+# 6월 결산사의 2018Q1 = 2018-07~09월(접수 11월)인데 avail 은 2018-05-15.
+
+
+def test_avail_mode_never_backdates_a_non_december_company(monkeypatch):
+    """접수일 행이 있어도 쓰지 않는다 — 6월 결산사의 (code, 2018Q1) 행은 다른 회계분기 보고서다."""
+    rows = _rows(monkeypatch, knowledge_date="avail", december={"000020": False, "000030": True},
+                 filed_dates={("000020", "2018Q1"): "20180514"})
+    assert {r[0]: r[3] for r in rows} == {"000020": TODAY, "000030": "20180515"}   # 12월 결산사는 그대로
+
+
+def test_avail_mode_unknown_year_end_needs_its_own_filing_date(monkeypatch):
+    """결산월 근거가 없으면 그 분기 접수일이 있을 때만 12월 규칙, 없으면 today."""
+    rows = _rows(monkeypatch, knowledge_date="avail", december={}, filed_dates={("000020", "2018Q1"): "20180620"})
+    assert {r[0]: r[3] for r in rows} == {"000020": "20180620", "000030": TODAY}
+
+
+def test_december_year_ends_from_db_evidence(tmp_path):
+    """보고서명 기준월·빠진 반기/사업보고서·정기보고서 없는 실적으로 가린다. 1~2건 빠진 회사는 12월 그대로."""
+    from collectors.storage import CHECKED_DART_FILING_DATES, connect, insert_earnings_disclosures, mark_checked
+
+    con = connect(tmp_path / "t.db")
+
+    def periodic(code, *periods):
+        insert_earnings_disclosures(con, [
+            (code, p, "periodic", "2020-01-01", f"{code}{p}", "보고서") for p in periods])
+
+    def earnings(code, *periods):
+        con.executemany("INSERT INTO earnings(code, period, knowledge_date) VALUES(?,?,'2020-01-01')",
+                        [(code, p) for p in periods])
+
+    def title(code, name):
+        con.execute("INSERT INTO disclosures(id,source,title,url,ticker,published_at,collected_at) "
+                    "VALUES(?,'dart',?,'u',?,'2026-11-11','2026-11-11')", (f"{code}{name}", name, code))
+
+    periodic("DEC", "2025Q3", "2025Q4", "2026Q1", "2026Q2", "2026Q3")
+    title("DEC", "분기보고서 (2026.09)")
+    title("DEC", "[기재정정]사업보고서 (2025.12)")
+    periodic("GAP", "2021Q4", "2022Q1", "2022Q3")                        # 반기보고서 하나를 못 낸 12월 결산사(007630)
+    periodic("JUN", "2025Q1", "2025Q3", "2026Q1", "2026Q3")              # 6월 결산 — 분기보고서 월만 12월과 같다
+    periodic("MOVED", "2021Q2", "2021Q4", "2022Q1", "2022Q3", "2023Q1")  # 6월 결산으로 바꿨다(032800)
+    earnings("MAR", "2025Q3", "2025Q4", "2026Q1")                        # 3월 결산 — 정기보고서 행이 없다
+    earnings("NEW", "2023Q4", "2024Q4", "2025Q4")                        # 접수일 백필 전 신규 상장 — 모른다
+    mark_checked(con, CHECKED_DART_FILING_DATES, ["DEC", "GAP", "JUN", "MOVED", "MAR"], "2026-10-12")
+    title("SEP", "[기재정정]사업보고서 (2026.09)")
+    title("ABS", "사업보고서(유동화전문회사) (2026.06)")
+    con.commit()
+    got = de._december_year_ends(con)
+    con.close()
+    assert got == {"DEC": True, "GAP": True, "JUN": False, "MOVED": False, "MAR": False, "SEP": False}

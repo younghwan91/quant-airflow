@@ -37,7 +37,7 @@ import pandas as pd
 from krx_fundamentals_client import DartQuotaExceededError, DartScraper, FinancialStatement, ReportType
 
 from .settings import DartSettings
-from .storage import universe_query
+from .storage import CHECKED_DART_FILING_DATES, universe_query
 
 # reprt_code: Q1, half-year(=Q2 cumulative), Q3, annual.
 QUARTER_REPORT_TYPE: dict[int, ReportType] = {
@@ -379,6 +379,7 @@ async def collect_all_financials_batched(
     knowledge_date: str = "today",
     failures: list[tuple[str, str]] | None = None,
     filed_dates: dict[tuple[str, str], str] | None = None,
+    december: dict[str, bool] | None = None,
 ) -> "list[tuple[str, str, str, str, float | None, float | None, float | None, float | None, float | None, float | None]]":
     """Collect every (code, period) via ``fnlttMultiAcnt`` batches of ``batch_size``.
 
@@ -418,6 +419,9 @@ async def collect_all_financials_batched(
             있으면 ``max(avail, 접수일)`` 을 찍는다(AUDIT M-01).
         filed_dates: ``{(code, "YYYYQn"): "YYYYMMDD"}`` — ``earnings_disclosures`` periodic
             접수일(:func:`_filed_dates`). ``knowledge_date="avail"`` 일 때만 쓴다. 없는 (종목, 분기)는 ``avail``.
+        december: ``{code: 12월 결산인가}``(:func:`_december_year_ends`). ``knowledge_date="avail"`` 일 때만 쓴다.
+            비12월 결산사, 그리고 결산월 근거도 그 분기 접수일도 없는 종목은 ``today`` 를 찍는다 — 늦은 도장은
+            안전하고 이른 도장은 lookahead 다. ``None`` 이면 모두 12월 결산으로 본다.
 
     Returns:
         Rows ready for :func:`.storage.upsert_earnings` — one per (code, period)
@@ -431,6 +435,7 @@ async def collect_all_financials_batched(
     ki = [0]
     rows: list[tuple] = []
     failures = [] if failures is None else failures
+    stamped_today: set[str] = set()
     for year, q in periods:
         avail = _available_date(f"{year}-{QUARTER_END[q][:2]}-{QUARTER_END[q][2:]}",
                                is_annual=(q == 4)).strftime("%Y%m%d")
@@ -449,12 +454,20 @@ async def collect_all_financials_batched(
                     continue
                 if knowledge_date == "avail":
                     filed = filed_dates.get((sc, period))
-                    kd = max(avail, filed) if filed else avail   # 늦게 낸 실적은 접수일(M-01)
+                    dec = True if december is None else december.get(sc)
+                    if dec is False or (dec is None and not filed):
+                        kd = today   # 회계분기 라벨이라 avail·접수일이 다른 분기 것일 수 있다
+                        stamped_today.add(sc)
+                    else:
+                        kd = max(avail, filed) if filed else avail   # 늦게 낸 실적은 접수일(M-01)
                 else:
                     kd = today
                 rows.append((sc, period, avail, kd, ni, nip, rev, revp, oi, oip))
             await asyncio.sleep(sleep)
         print(f"[{period}] 누적 rows={len(rows)}", flush=True)
+    if stamped_today:
+        print(f"비12월 결산·결산월 미상 {len(stamped_today)}종목은 knowledge_date={today}: "
+              f"{' '.join(sorted(stamped_today))}", flush=True)
     return rows
 
 
@@ -555,6 +568,61 @@ def _filed_dates(con: Any, periods: list[tuple[int, int]]) -> dict[tuple[str, st
     return {(c, p): str(dt).replace("-", "")[:8] for c, p, dt in rows if p in wanted}
 
 
+#: 정기보고서 보고서명(괄호 접두 허용) → 종류·기준월. '회계법인사업보고서'·'사업보고서(유동화전문회사)' 는 안 맞는다.
+_PERIODIC_TITLE_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?(분기보고서|반기보고서|사업보고서)\s*\(\d{4}\.(\d{2})\)")
+#: ``earnings_disclosures`` 정기보고서가 온전히 있는 첫 분기(백필이 접수일 2019-01-01 부터).
+DISCLOSURES_FROM = "2019Q1"
+#: 12월 결산이면 있어야 할 보고서가 이만큼 비어야 비12월 결산으로 본다. 1~2건은 보고서를 못 낸 회사나
+#: 접수일 수집이 밀린 분기에서도 나온다(007630·028040·030790·045890·080440 이 2건, 실측 2026-12-24).
+MIN_MISSING_REPORTS = 3
+
+
+def _december_year_ends(con: Any) -> dict[str, bool]:
+    """종목 → 12월 결산인가. 어느 쪽 근거도 없으면 키가 없다 — ``--knowledge-date avail`` 도장이 쓴다.
+
+    ``period`` 는 회계분기 라벨이라 비12월 결산사에선 달력 분기말 + 45일이 실제 공시보다 이르다(6월 결산
+    001080 의 2026Q1 = 7~9월, 접수 2026-11-11, avail 05-15). ``fnlttMultiAcnt`` 의 ``rcept_no`` 를 설치된
+    클라이언트가 버리므로 DB 에 있는 것으로 가린다. 비12월 결산의 근거:
+
+    - ``disclosures`` 보고서명의 기준월이 종류와 안 맞는다(``사업보고서 (2026.06)``).
+    - ``earnings_disclosures``(12월 결산 기준월만 담는다)에 마지막 반기·사업보고서 뒤로 분기보고서만
+      ``MIN_MISSING_REPORTS`` 건 이상 — 6월 결산사는 분기보고서 월(3·9월)만 12월 결산사와 같다.
+    - 접수일 백필을 마친 종목인데 마지막 정기보고서 행 뒤로 ``earnings`` 분기가 그만큼 더 있다(3·9월 결산사 등).
+
+    12월 결산의 근거는 반기(06)·사업(12)보고서 행이다. 둘 다면 비12월이 이긴다(결산월을 바꾼 032800·334970).
+    실측 2026-12-24: ``earnings`` 3,035종목 중 비12월 45, 근거 없음 77(신규 상장·2019 전 폐지).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        ``{code: True(12월)|False(비12월)}``.
+    """
+    from .storage import checked_codes, fetchall
+    periodic: dict[str, set[str]] = {}
+    for code, period in fetchall(con, "SELECT code, period FROM earnings_disclosures WHERE kind = 'periodic'"):
+        periodic.setdefault(code, set()).add(period)
+    out = {code: True for code, have in periodic.items() if any(p[-1] in "24" for p in have)}
+
+    for code, have in periodic.items():
+        last = max((p for p in have if p[-1] in "24"), default="")
+        if sum(p > last for p in have) >= MIN_MISSING_REPORTS:
+            out[code] = False
+    scanned = checked_codes(con, CHECKED_DART_FILING_DATES)
+    beyond: dict[str, int] = {}
+    for code, period in fetchall(con, "SELECT DISTINCT code, period FROM earnings WHERE period >= ?",
+                                 (DISCLOSURES_FROM,)):
+        if code in scanned and period > max(periodic.get(code, ()), default=""):
+            beyond[code] = beyond.get(code, 0) + 1
+    out.update({code: False for code, n in beyond.items() if n >= MIN_MISSING_REPORTS})
+    for code, title in fetchall(con, "SELECT DISTINCT ticker, title FROM disclosures "
+                                     "WHERE source = 'dart' AND ticker <> '' AND title LIKE ?", ("%보고서 (%",)):
+        m = _PERIODIC_TITLE_RE.match(title.strip())
+        if m and m.group(2) not in _REPORT_KIND_QUARTERS[m.group(1)]:
+            out[code] = False
+    return out
+
+
 def _recent_quarters(n: int, today: datetime | None = None) -> list[tuple[int, int]]:
     """가용일(:func:`_available_date`)이 ``today`` 이전인 가장 최근 N개 분기.
 
@@ -652,6 +720,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         # 키가 (code, period, knowledge_date)라 정정공시 버전까지 전부 딸려온다.
         done_periods: set[tuple[str, str]] = set()
         filed_dates: dict[tuple[str, str], str] = {}
+        december: dict[str, bool] | None = None
         if args.db_table and periods:
             ph, ph_params = _period_placeholders(periods)
             existing = pd.read_sql_query(
@@ -662,7 +731,9 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             if args.knowledge_date == "avail":
                 # 늦게 낸 실적에 법정 마감일(avail)을 찍지 않도록 실제 접수일을 하한으로(M-01)
                 filed_dates = _filed_dates(con, periods)
-                print(f"정기보고서 접수일 {len(filed_dates)}건 (earnings_disclosures periodic)", flush=True)
+                december = _december_year_ends(con)
+                print(f"정기보고서 접수일 {len(filed_dates)}건 (earnings_disclosures periodic), "
+                      f"비12월 결산 {sum(not d for d in december.values())}종목", flush=True)
         else:
             con.close()
 
@@ -692,7 +763,8 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             rows = await collect_all_financials_batched(
                 scrapers, keys, corp_universe, periods, sleep=args.sleep,
                 done_periods=done_periods, today=today,
-                knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates)
+                knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates,
+                december=december)
             from .storage import upsert_earnings
             # rows=받아온 행, written=실제로 쓴 행(값이 같은 재조회분은 upsert 가 건너뜀)
             written = upsert_earnings(con, rows)
