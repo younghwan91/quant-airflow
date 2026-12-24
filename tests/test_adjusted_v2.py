@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 
 import pytest
 
@@ -129,3 +129,45 @@ def test_collect_delisted_query_uses_global_start_after_listed_loop(monkeypatch)
     assert all(r[10] == "naver_adj" for r in upserts["000002"])
     assert stats["listed"] == 1 and stats["delisted"] == 1 and stats["pre_listing"] == 0
     assert stats["rows"] == len(upserts["000001"]) + 2
+
+
+def _session(first, last, n=2000):
+    """``first``~``last`` 연속매매 분마다 ``n`` 봉 — (시각, 봉 수)."""
+    lo, hi = (t.hour * 60 + t.minute for t in (first, last))
+    return [(time(m // 60, m % 60), n) for m in range(lo, hi + 1)]
+
+
+def test_delayed_close_days_picks_only_the_late_close():
+    bars = {
+        D(2026, 11, 18): _session(time(9, 0), time(15, 19)) + [(time(15, 24), 1), (time(15, 30), 2400)],   # 평일
+        D(2026, 11, 19): _session(time(10, 0), time(15, 32)),                                             # 수능
+        D(2027, 1, 4): _session(time(10, 0), time(15, 19)) + [(time(15, 30), 2400)],                      # 개장만 지연
+    }
+    assert av.delayed_close_days([(d, t, n) for d, rows in bars.items() for t, n in rows]) == [D(2026, 11, 19)]
+    assert av.delayed_close_days([]) == []
+
+
+def test_collect_uses_the_late_close_on_a_delayed_day(monkeypatch):
+    # 005930 2026-11-19(수능, 10:00~16:30): 15:32 로 자르면 장중가 194,900 이 종가가 된다 — 종가는 196,900
+    day = D(2026, 11, 19)
+    written = []
+
+    def fake_fetchall(con, sql, params=()):
+        if "count(*)" in sql and "minute_bars" in sql:
+            return [(day, t, n) for t, n in _session(time(10, 0), time(15, 32))]
+        if sql is av.MINUTE_DAILY_SQL:
+            late = len(params) > 1 and day in params[1]
+            return [("005930", day, 195000, 197500, 194000, 196900 if late else 194900, 1000, 1.0e8)]
+        if "DISTINCT code FROM daily_bars_raw" in sql:
+            return [("005930",)]
+        if "FROM daily_bars_raw WHERE code" in sql:
+            return [(day, 195000, 198000, 194000, 197200, 1500, 300)]
+        return []
+
+    monkeypatch.setattr(av, "fetchone", lambda con, sql, params: (D(2007, 11, 22),))
+    monkeypatch.setattr(av, "fetchall", fake_fetchall)
+    monkeypatch.setattr(av, "_upsert", lambda con, table, cols, recs, **kw: written.extend(recs) or len(recs))
+
+    av.collect(object())
+
+    assert [(r[5], r[8], r[10]) for r in written] == [(196900, 196900, "minute_krx")]
