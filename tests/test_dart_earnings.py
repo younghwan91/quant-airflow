@@ -682,3 +682,38 @@ def test_corrected_filing_with_wrong_unit_is_not_stored(tmp_path, monkeypatch, c
     assert rc == 0
     assert [r for r in _stored(path, "002880") if r[0] == "2026Q2"] == [("2026Q2", "20260814", 252999996254.0)]
     assert "002880 2026Q2" in capsys.readouterr().out
+
+
+def test_correction_of_an_old_quarter_is_fetched_and_versioned_today(tmp_path, monkeypatch):
+    """최근 2분기 밖의 정정(사업보고서 2025.12 를 가을에 고침)도 그 종목·분기만 다시 받아 오늘 날짜 새 판으로 쌓는다."""
+    path = tmp_path / "t.db"
+    con = storage.connect(path)
+    storage.upsert_earnings(con, [("000020", "2025Q4", "20260331", "20260331", *_q(1.0, 100.0, 5.0)),
+                                  ("000030", "2025Q4", "20260331", "20260331", *_q(1.0, 100.0, 5.0))])
+    con.close()
+    rc, asked = _run_batched(
+        monkeypatch, path, done=[("000020", "2026Q2"), ("000030", "2026Q2")],
+        statements={("000020", 2025, ReportType.ANNUAL): _q(1.0, 120.0, 5.0),
+                    ("000030", 2025, ReportType.ANNUAL): _q(9.0, 900.0, 9.0),
+                    ("008700", 2020, ReportType.ANNUAL): _q(1.0, 2.0, 3.0)},
+        corrected=[("000020", "[기재정정]사업보고서 (2025.12)"), ("999999", "[기재정정]사업보고서 (2025.12)"),
+                   ("008700", "[기재정정]사업보고서 (2020.12)"), ("000030", "[기재정정]사업보고서 (2015.12)")])
+    assert rc == 0
+    assert asked == [("000020", 2025, ReportType.ANNUAL)]   # 008700 은 단위 오류 차단, 2015 는 범위 밖
+    assert _stored(path, "000020") == [("2025Q4", "20260331", 100.0), ("2025Q4", "20261224", 120.0)]
+    assert _stored(path, "000030") == [("2025Q4", "20260331", 100.0)]
+
+
+def test_old_corrections_are_capped_newest_first_and_the_rest_is_a_failure(tmp_path, monkeypatch, capsys):
+    pairs = {(f"{i:06d}", "2024Q4") for i in range(150)} | {("000001", "2020Q1"), ("000001", "2025Q4")}
+    kept, over = dart_earnings._cap_corrections(pairs, 2)
+    assert over == 51 and ("000001", "2025Q4") in kept and ("000001", "2020Q1") not in kept
+    assert dart_earnings._cap_corrections(pairs, 4) == (pairs, 0)
+
+    monkeypatch.setattr(dart_earnings, "MAX_CORRECTION_CALLS", 1)
+    rc, asked = _run_batched(
+        monkeypatch, tmp_path / "t.db", done=[("000020", "2026Q2")],
+        statements={("000020", 2025, ReportType.ANNUAL): _q(1.0, 120.0, 5.0)},
+        corrected=[("000020", "[기재정정]사업보고서 (2025.12)"), ("000020", "[기재정정]사업보고서 (2024.12)")])
+    assert asked == [("000020", 2025, ReportType.ANNUAL)]
+    assert rc == 1 and "이전 분기 정정" in capsys.readouterr().err

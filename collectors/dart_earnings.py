@@ -365,6 +365,35 @@ async def _corrected_filings(
         page += 1
 
 
+#: 정정 재조회가 보는 첫 연도 — ``earnings`` 이력의 시작(earnings_backfill ``--from-year`` 와 같다).
+CORRECTIONS_FROM_YEAR = 2016
+#: 이번 실행 분기 밖의 정정 재조회에 쓸 ``fnlttMultiAcnt`` 호출 상한 — 키 하루 한도 20,000 의 1%. 분기마다 최소 1콜이라
+#: 평소엔 정정이 걸친 분기 수(45일 창에 많아야 수십)다.
+MAX_CORRECTION_CALLS = 200
+
+
+def _cap_corrections(pairs: set[tuple[str, str]], max_calls: int) -> tuple[set[tuple[str, str]], int]:
+    """최근 분기부터 ``max_calls`` 배치 안에 드는 정정 조합만 남긴다.
+
+    Args:
+        pairs: ``{(code, "YYYYQn")}``.
+        max_calls: ``fnlttMultiAcnt`` 호출 상한(한 호출 = 한 분기 ``MULTI_BATCH_SIZE`` 종목).
+
+    Returns:
+        ``(남긴 조합, 상한에 걸려 뺀 건수)``.
+    """
+    by_period: dict[str, list[tuple[str, str]]] = {}
+    for pair in sorted(pairs):
+        by_period.setdefault(pair[1], []).append(pair)
+    kept: set[tuple[str, str]] = set()
+    left = max_calls
+    for period in sorted(by_period, reverse=True):
+        take = by_period[period][:left * MULTI_BATCH_SIZE]
+        kept.update(take)
+        left -= -(-len(take) // MULTI_BATCH_SIZE)
+    return kept, len(pairs) - len(kept)
+
+
 async def collect_all_financials_batched(
     scrapers: dict[str, DartScraper],
     keys: list[str],
@@ -839,15 +868,13 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         done_periods: set[tuple[str, str]] = set()
         filed_dates: dict[tuple[str, str], str] = {}
         december: dict[str, bool] | None = None
-        blocked: set[tuple[str, str]] = set()
         if args.db_table and periods:
             ph, ph_params = _period_placeholders(periods)
             existing = pd.read_sql_query(
                 f"SELECT DISTINCT code, period FROM earnings WHERE period IN ({ph})",  # noqa: S608 — 자리표시자만 조립
                 con, params=ph_params)
             done_periods = set(zip(existing["code"], existing["period"]))
-            blocked = _known_bad(con, periods)   # 단위 오류로 뺀 분기는 다시 받지 않는다(023·025)
-            done_periods |= blocked
+            done_periods |= _known_bad(con, periods)   # 단위 오류로 뺀 분기는 다시 받지 않는다(023·025)
             if args.knowledge_date == "avail":
                 # 늦게 낸 실적에 법정 마감일(avail)을 찍지 않도록 실제 접수일을 하한으로(M-01)
                 filed_dates = _filed_dates(con, periods)
@@ -858,15 +885,22 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             con.close()
 
         # 정정공시분은 done_periods 에 있어도 다시 받는다 — _corrected_filings 참고.
+        # 이번 실행의 분기 밖(2016~)도 본다 — 최근 2분기만 보던 때는 list.json 이 이미 준 2025Q4 등의 정정을 버렸고,
+        # 일요일 백필도 done 이라 건너뛰어 원본 값이 영영 최신이었다(2026-09-07~12-23 에 82건).
         refetch: set[tuple[str, str]] = set()
+        older: set[tuple[str, str]] = set()
         corrections_failure: str | None = None
         if args.db_table and periods and args.corrections_days:
-            refetch, corrections_failure = await _corrected_filings(
-                scrapers, keys, [0], {f"{y}Q{q}" for y, q in periods},
+            since = [(y, q) for y in range(CORRECTIONS_FROM_YEAR, int(today[:4]) + 1) for q in (1, 2, 3, 4)]
+            corrected, corrections_failure = await _corrected_filings(
+                scrapers, keys, [0], {f"{y}Q{q}" for y, q in since},
                 days=args.corrections_days, today=today)
-            refetch -= blocked   # 정정공시도 같은 틀린 단위로 온다(008700 2026Q2, 2026-10-12 재유입)
+            corrected -= _known_bad(con, since)   # 정정공시도 같은 틀린 단위로 온다(008700 2026Q2, 2026-10-12 재유입)
+            this_run = {f"{y}Q{q}" for y, q in periods}
+            refetch = {pair for pair in corrected if pair[1] in this_run}
+            older = corrected - refetch
             print(f"정정공시 {len(refetch)}건 재조회 (최근 {args.corrections_days}일, "
-                  f"이미 수집분 {len(refetch & done_periods)}건)", flush=True)
+                  f"이미 수집분 {len(refetch & done_periods)}건), 이전 분기 {len(older)}건", flush=True)
             done_periods -= refetch
 
         done: set[str] = set()
@@ -886,6 +920,15 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
                 done_periods=done_periods, today=today,
                 knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates,
                 december=december)
+            older, over = _cap_corrections({p for p in older if p[0] in corp_universe}, MAX_CORRECTION_CALLS)
+            if over:
+                failures.append(("이전 분기 정정", f"상한 {MAX_CORRECTION_CALLS}콜 밖 {over}건"))
+            if older:
+                old_periods = {p for _, p in older}
+                rows += await collect_all_financials_batched(
+                    scrapers, keys, corp_universe, [(int(p[:4]), int(p[5])) for p in sorted(old_periods)],
+                    sleep=args.sleep, today=today, failures=failures,
+                    done_periods={(sc, p) for sc in corp_universe for p in old_periods} - older)
             from .storage import upsert_earnings
             rows, dropped = drop_scale_errors(rows, _known_figures(con, {r[0] for r in rows}))
             for r, ratio in dropped:
