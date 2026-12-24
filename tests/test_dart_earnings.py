@@ -447,17 +447,19 @@ def test_corrected_filing_is_refetched_even_if_already_done(monkeypatch):
 
 
 @pytest.mark.parametrize(("report_nm", "expected"), [
-    ("[기재정정]반기보고서 (2026.06)", "2026Q2"),
-    ("[첨부정정]분기보고서 (2026.03)", "2026Q1"),
-    ("[기재정정]분기보고서 (2026.09)", "2026Q3"),
-    ("[기재정정]사업보고서 (2025.12)", "2025Q4"),
-    ("반기보고서 (2026.06)", None),              # 원본은 정정이 아니다
-    ("[기재정정]분기보고서 (2026.06)", None),     # 3월 결산사의 1분기 — 달력 분기와 안 맞음
-    ("[기재정정]사업보고서 (2026.06)", None),     # 6월 결산사
-    ("[기재정정]증권신고서(지분증권)", None),
+    ("[기재정정]반기보고서 (2026.06)", {"2026Q2"}),
+    ("[첨부정정]분기보고서 (2026.03)", {"2026Q1", "2026Q3"}),   # 12월 결산 1분기 · 6월 결산 3분기(001080)
+    ("[기재정정]분기보고서 (2026.09)", {"2026Q1", "2026Q3"}),   # 6월 결산 1분기(950210) · 12월 결산 3분기
+    ("[기재정정]분기보고서 (2025.12)", {"2025Q1", "2025Q3"}),   # 9월 결산 1분기(003610) · 3월 결산 3분기(021880)
+    ("[기재정정]사업보고서 (2025.12)", {"2025Q4"}),
+    ("[기재정정]사업보고서 (2026.06)", {"2026Q4"}),             # 6월 결산 001080 — DART bsns_year 2026
+    ("[기재정정]반기보고서 (2026.09)", {"2026Q2"}),             # 3월 결산 021880
+    ("반기보고서 (2026.06)", set()),                            # 원본은 정정이 아니다
+    ("[기재정정]증권신고서(지분증권)", set()),
 ])
-def test_corrected_period_from_report_name(report_nm, expected):
-    assert dart_earnings._corrected_period(report_nm) == expected
+def test_corrected_periods_from_report_name(report_nm, expected):
+    """기대값은 2026-12-24 ``fnlttMultiAcnt`` 의 (bsns_year, reprt_code) → ``thstrm_dt`` 실측."""
+    assert dart_earnings._corrected_periods(report_nm) == expected
 
 
 class _Resp:
@@ -631,7 +633,8 @@ def test_scale_guard_uses_the_same_batch_for_a_new_company():
     assert keep == rows and [r for r, _ in dropped] == [bad]
 
 
-def _run_batched(monkeypatch, path, *, statements, periods=((2026, 2),), done=(), corrected=(), today="20261224"):
+def _run_batched(monkeypatch, path, *, statements, periods=((2026, 2),), done=(), corrected=(), today="20261224",
+                 knowledge_date="today"):
     """``--db-table --multi-batch --corrections-days 45`` 를 sqlite 로 끝까지 돌린다 — ``(종료 코드, 물어본 (종목, 연도, 종류))``.
 
     바꿔 끼우는 것은 네트워크와 psycopg2 전용(pyformat) 조회 하나뿐이다. ``statements``: ``{(종목, 연도, 종류): 값 6개}``,
@@ -664,7 +667,7 @@ def _run_batched(monkeypatch, path, *, statements, periods=((2026, 2),), done=()
     monkeypatch.setattr(dart_earnings.pd, "read_sql_query",
                         lambda sql, con, params=None: pd.DataFrame(list(done), columns=["code", "period"]))
     args = argparse.Namespace(db_table=True, out=None, multi_batch=True, corrections_days=45, sleep=0,
-                              knowledge_date="today")
+                              knowledge_date=knowledge_date)
     rc = _run(dart_earnings._run(args, ["k1"], storage.connect(path), codes, list(periods), today))
     return rc, asked
 
@@ -676,7 +679,26 @@ def _stored(path, code):
     return [tuple(r) for r in rows]
 
 
-def test_corrected_filing_does_not_cancel_the_known_bad_block(tmp_path, monkeypatch):
+def test_avail_run_uses_the_stored_year_ends(tmp_path, monkeypatch):
+    """``--knowledge-date avail`` 이 결산월 표를 실제로 넘기는가 — 6월 결산사의 2019Q1(7~9월)에 05-15 를 찍지 않는다."""
+    path = tmp_path / "t.db"
+    con = storage.connect(path)
+    storage.insert_earnings_disclosures(con, [
+        (code, p, "periodic", "2020-01-01", f"{code}{p}", "보고서") for code, periods in {
+            "000030": ("2018Q4", "2019Q2"),
+            "033250": ("2019Q1", "2019Q3", "2020Q1", "2020Q3", "2020Q4", "2021Q1"),   # 2020Q4 부터 12월 결산
+        }.items() for p in periods])
+    con.close()
+    figures = _q(1.0, 100.0, 5.0)
+    rc, _ = _run_batched(monkeypatch, path, knowledge_date="avail", periods=((2019, 1), (2021, 1)), statements={
+        ("000030", 2019, ReportType.Q1): figures,
+        ("033250", 2019, ReportType.Q1): figures, ("033250", 2021, ReportType.Q1): figures})
+    assert rc == 0
+    assert _stored(path, "000030") == [("2019Q1", "20190515", 100.0)]
+    assert _stored(path, "033250") == [("2019Q1", "20261224", 100.0), ("2021Q1", "20210515", 100.0)]
+
+
+def test_corrected_filing_does_not_cancel_the_known_bad_block(tmp_path, monkeypatch, capsys):
     """008700 2026Q2 는 legacy 로 옮긴 천 원 단위 행인데 09-29 기재정정으로 2026-10-12 에 다시 들어왔다(N-3)."""
     path = tmp_path / "t.db"
     rc, asked = _run_batched(
@@ -687,6 +709,7 @@ def test_corrected_filing_does_not_cancel_the_known_bad_block(tmp_path, monkeypa
     assert rc == 0
     assert asked == [("226590", 2026, ReportType.HALF)]
     assert _stored(path, "008700") == []
+    assert "008700/2026Q2" in capsys.readouterr().out   # 정정이 단위를 바로잡았을 수도 있다 — 조용히 버리지 않는다
 
 
 def test_corrected_filing_with_wrong_unit_is_not_stored(tmp_path, monkeypatch, capsys):
