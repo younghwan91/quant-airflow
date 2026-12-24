@@ -85,12 +85,19 @@ docstring 에 남았다(``daily_finalize``). 원천 정의가 조용히 바뀌�
    이른 쪽), 결측률은 해마다 마지막 거래일 상장 종목 중 그 해 주식수 행도 013 마커도 없는 비율이 :data:`SHARES_MISSING_MAX` 이하.
    백필 전에는 :data:`SHARES_STRICT` = False 로 ``[WARN]`` 만 찍었다. 2026-11-02 백필·첫 공시 적재(본표 1,675행·옆 표 3,669행, 카나리아 5/5,
    결측률 0.1~0.5%) 뒤 True 로 뒤집었다 — 다시 비는 것이 실패다.
+7. **수급 확정**(``check_supply_vs_bars``) — ``daily_bars`` 의 마지막 거래일 T 에서 키움 일봉이 있는 종목마다 ``supply_demand``
+   행이 있고 ``close``·``acc_trde_qty`` 가 일봉의 ``close``·``volume`` 과 같아야 한다. 두 TR 은 같은 확정치를 주므로 06:30 재수집이
+   양쪽을 덮었으면 같고, 수급만 못 받았으면 T 16:00 잠정치가 남아 어긋난다. ``finalize_both`` 는 수급이 빠져도 초록으로 끝나
+   (``--supply-gaps-ok`` — 일봉만 쓰는 조정주가를 07:43 모의매매 전에 만들려고) 여기서 잡는다. 실패한 날은 그날 16:00
+   ``daily_collection`` 의 15일 창이 덮어 고친다.
+   실측(2026-11-20~12-23, 24거래일): 행 없음 매일 2~3종목, 다름 0~14종목 / 약 2,640. T 를 ``supply_demand`` 가 아니라
+   ``daily_bars`` 에서 찾는 이유 — :func:`trading_days` 는 수급 날짜가 달력이라, T 수급이 통째로 없으면 T-1 을 보고 통과한다.
 
 ``minute_bars`` 는 scalp-it 이 쓰는 테이블이다(DDL 도 거기). 그날 분봉이 비면 두 검사가 표본 0 으로 실패한다
 — 빈 표본을 통과로 넘기지 않는다(CLAUDE.md §5).
 
 실패는 원인별로 구분해 찍는다(:data:`KIND_LABEL`) — 접속 실패(종료 코드 3, DB·환경변수 문제라 데이터와 무관) /
-표본 부족(수집이 빠지거나 반쪽) / 항등식 불일치 / 세션 이탈 / 카나리아(수정주가 혼입) / 조정주가 이음매 / 조정주가 카나리아.
+표본 부족(수집이 빠지거나 반쪽) / 항등식 불일치 / 세션 이탈 / 카나리아(수정주가 혼입) / 조정주가 이음매 / 조정주가 카나리아 / 수급 미확정.
 데이터 검사 실패는 종료 코드 1. ``[WARN]`` 은 통과로 센다(종료 0).
 
 DSN 은 명령줄로 받지 않는다(``ps`` 에 비밀번호가 찍힌다) — 환경변수 ``KR_QUANT_DB`` 로 받는다. ``--db`` 는 sqlite 경로 전용.
@@ -192,6 +199,9 @@ SHARES_MISSING_MAX = 0.02
 #: True = 백필·migration 039 적용(2026-11-02) 뒤 — 깨지면 실패. 모듈 docstring 6.
 SHARES_STRICT = True
 
+#: 수급이 없거나 일봉과 다른 종목 비율 상한 — 확정된 날 최대 17/2,640(0.6%), 수급을 못 받은 날은 거의 전 종목.
+SUPPLY_MAX_MISMATCH = 0.05
+
 #: Postgres 세션의 쿼리 하나 시간 제한(:func:`main`).
 STATEMENT_TIMEOUT = "120s"
 
@@ -210,6 +220,7 @@ KIND_LABEL = {
     "adjusted_canary": "조정주가 카나리아",
     "shares_canary": "주식수 카나리아",
     "shares_missing": "주식수 결측률",
+    "supply": "수급 미확정",
 }
 EXIT_DATA_FAIL = 1
 EXIT_CONNECT_FAIL = 3
@@ -887,6 +898,28 @@ def check_shares_missing(
 # ── 조회(sqlite·Postgres 공용) ──────────────────────────────────────────────
 
 
+def check_supply_vs_bars(day: dt.date | None, bars: int, missing: int, differ: int) -> CheckResult:
+    """T 의 수급이 일봉과 같은 확정치인가(모듈 docstring 7).
+
+    Args:
+        day: ``daily_bars`` 의 마지막 거래일(없으면 ``None``).
+        bars: 그날 키움 일봉 종목 수.
+        missing: 그중 수급 행이 없는 종목 수.
+        differ: 수급의 종가나 거래량이 일봉과 다른 종목 수.
+
+    Returns:
+        검사 결과 — 일봉이 :data:`IDENTITY_MIN_PAIRS` 종목 미만이면 ``sample`` 실패.
+    """
+    name = f"supply_vs_bars {day}"
+    if bars < IDENTITY_MIN_PAIRS:
+        return CheckResult(name, False, f"키움 일봉 {bars}종목 < {IDENTITY_MIN_PAIRS}", "sample")
+    ratio = (missing + differ) / bars
+    detail = f"일봉 {bars}종목 중 수급 없음 {missing} · 종가나 거래량 다름 {differ} ({ratio:.2%}, 상한 {SUPPLY_MAX_MISMATCH:.0%})"
+    if ratio > SUPPLY_MAX_MISMATCH:
+        return CheckResult(name, False, detail + " — 06:30 수급 재수집이 안 됐다, 16:00 수집 전까지 T 수급은 잠정치다", "supply")
+    return CheckResult(name, True, detail, "supply")
+
+
 def _as_date(v: Any) -> dt.date:
     """DB 날짜 값(date·datetime·문자열)을 ``date`` 로.
 
@@ -1051,6 +1084,31 @@ def fetch_supply_rows(con: Any, day: dt.date) -> list[tuple[str, float | None, f
     )
 
 
+def fetch_supply_vs_bars(con: Any, asof: dt.date) -> tuple[dt.date | None, int, int, int]:
+    """``asof`` 전 마지막 일봉 날짜의 :func:`check_supply_vs_bars` 입력.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        asof: 이 날 전(제외)의 마지막 ``daily_bars`` 날짜를 본다.
+
+    Returns:
+        ``(날짜, 키움 일봉 종목 수, 수급 행이 없는 수, 종가나 거래량이 다른 수)`` — 일봉이 없으면 ``(None, 0, 0, 0)``.
+    """
+    row = storage.fetchone(con, "SELECT MAX(date) FROM daily_bars WHERE date < ?", (asof.isoformat(),))
+    if not row or row[0] is None:
+        return None, 0, 0, 0
+    day = _as_date(row[0])
+    got = storage.fetchone(
+        con,
+        "SELECT count(*), SUM(CASE WHEN s.code IS NULL THEN 1 ELSE 0 END),"
+        " SUM(CASE WHEN s.close <> b.close OR s.acc_trde_qty <> b.volume THEN 1 ELSE 0 END)"
+        " FROM daily_bars b LEFT JOIN supply_demand s ON s.code = b.code AND s.date = b.date"
+        " WHERE b.date = ? AND b.source = 'kiwoom'",
+        (day.isoformat(),),
+    )
+    return day, int(got[0] or 0), int(got[1] or 0), int(got[2] or 0)
+
+
 def fetch_canary_close(con: Any) -> float | None:
     """``CANARY`` 칸의 ``daily_bars_raw`` 종가.
 
@@ -1200,7 +1258,7 @@ def fetch_shares_missing(con: Any, first_year: int, last_year: int) -> dict[int,
 
 def run_checks(con: Any, asof: dt.date) -> list[CheckResult]:
     """``asof`` 전 마지막 거래일 T 를 본다: T-1·T 의 세션, (T-1 → T) 항등식, 카나리아, T-1 까지
-    :data:`ADJ_WINDOW_DAYS` 거래일의 조정주가 대 원주가, 조정주가 카나리아, 상장주식수 카나리아·연도별 결측률.
+    :data:`ADJ_WINDOW_DAYS` 거래일의 조정주가 대 원주가, 조정주가 카나리아, 상장주식수 카나리아·연도별 결측률, 수급 확정.
 
     T-1 세션도 보는 이유: 06:30 에 T 의 애프터마켓 봉은 ~13% 만 적재돼 있다(모듈 docstring) — T-1 은 다 있다.
     조정주가 대조가 T 를 빼는 이유: T 의 원주가는 19:00 스냅숏이다(모듈 docstring 4).
@@ -1229,6 +1287,7 @@ def run_checks(con: Any, asof: dt.date) -> list[CheckResult]:
         *check_adjusted_canaries(fetch_adjusted_canaries(con)),
         *check_shares_canaries(fetch_shares_canaries(con)),
         *check_shares_missing(fetch_shares_missing(con, SHARES_MISSING_FROM_YEAR, asof.year - 1)),
+        check_supply_vs_bars(*fetch_supply_vs_bars(con, asof)),
     ]
 
 

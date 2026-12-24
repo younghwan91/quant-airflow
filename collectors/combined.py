@@ -57,7 +57,7 @@ _CHUNK_SIZE = 100
 _PAIR_WINDOW_DAYS = 100
 
 
-def unpaired_dates(bars: list[tuple], supply: list[tuple], since: str) -> list[str]:
+def unpaired_dates(bars: list[tuple], supply: list[tuple], since: str) -> tuple[list[str], list[str]]:
     """한 종목의 일봉·수급 중 한쪽에만 있는 완료일(``since`` 이후).
 
     두 TR 은 같은 거래일을 준다 — 거래정지(거래량 0 행이 양쪽에 온다)·신규 상장 첫날도 그렇다. 2026-11-24~12-24 정규
@@ -70,9 +70,11 @@ def unpaired_dates(bars: list[tuple], supply: list[tuple], since: str) -> list[s
         since: 비교를 시작할 ``YYYYMMDD``(포함).
 
     Returns:
-        어긋난 날짜 오름차순 리스트. 같으면 빈 리스트.
+        ``(일봉이 없는 날, 수급이 없는 날)`` — 각각 오름차순, 같으면 둘 다 빈 리스트.
     """
-    return sorted({r[1] for r in bars if r[1] >= since} ^ {r[1] for r in supply if r[1] >= since})
+    bar_days = {r[1] for r in bars if r[1] >= since}
+    supply_days = {r[1] for r in supply if r[1] >= since}
+    return sorted(supply_days - bar_days), sorted(bar_days - supply_days)
 
 
 def collect(
@@ -109,10 +111,12 @@ def collect(
         progress_every: 진행 줄을 찍을 종목 간격.
 
     Returns:
-        ``done``·``skipped``·``failed``·``empty``·``daily_rows``·``sd_rows`` 카운터. 종목별 예외
-        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다. 두 응답의 완료일이
-        어긋난 종목(:func:`unpaired_dates`)도 ``failed`` 다 — 받은 행은 맞는 값이라 그대로 적재한다.
-        ``empty`` 는 ``done`` 중 날짜 있는 행이 하나도 없는 응답을 받은 종목 수다.
+        ``done``·``skipped``·``failed``·``unpaired``·``empty``·``daily_rows``·``sd_rows`` 카운터. 종목별 예외
+        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다. 수급에 있는 완료일이 일봉에 없는
+        종목(:func:`unpaired_dates`)도 ``failed`` 다. 거꾸로 일봉은 다 왔는데 수급이 빠진 종목은 ``done`` 이면서
+        ``unpaired`` 다 — 일봉만 쓰는 조정주가를 막을지는 호출부가 정한다(``--supply-gaps-ok``). 어느 쪽이든 받은 행은
+        맞는 값이라 그대로 적재한다. ``empty`` 는 ``unpaired`` 가 아닌 ``done`` 중 날짜 있는 행이 하나도 없는 응답을
+        받은 종목 수다.
     """
     base_dt = time.strftime("%Y%m%d")
     # date_days_ago(=항상 날짜): 여기도 원래 days>0 가드가 없었다. daily_cutoff 와
@@ -132,7 +136,7 @@ def collect(
             f"📅 시장 최신 거래일: {market_latest} "
             f"(이미 최신: 일봉 {len(daily_current_codes):,} · 수급 {len(sd_current_codes):,})"
         )
-    stats = {"done": 0, "skipped": 0, "failed": 0, "empty": 0, "daily_rows": 0, "sd_rows": 0}
+    stats = {"done": 0, "skipped": 0, "failed": 0, "unpaired": 0, "empty": 0, "daily_rows": 0, "sd_rows": 0}
     started = time.monotonic()
     daily_buffer: list[tuple] = []
     sd_buffer: list[tuple] = []
@@ -188,14 +192,18 @@ def collect(
                 sd_buffer.extend(supply)
                 empty = empty or not any(r.get("dt") for r in s_resp.get("stk_invsr_orgn") or [])
             if bars is not None and supply is not None:
-                unpaired = unpaired_dates(bars, supply, pair_since)
-                if unpaired:
-                    raise RuntimeError(f"일봉·수급 완료일 {len(unpaired)}일이 어긋난다({unpaired[0]}~{unpaired[-1]})"
-                                       f" — 일봉 {len(bars)}행 수급 {len(supply)}행")
+                no_bars, no_supply = unpaired_dates(bars, supply, pair_since)
+                rows = f"일봉 {len(bars)}행 수급 {len(supply)}행"
+                if no_bars:
+                    raise RuntimeError(f"수급에 있는 완료일 {len(no_bars)}일이 일봉에 없다({no_bars[0]}~{no_bars[-1]}) — {rows}")
+                if no_supply:
+                    stats["unpaired"] += 1
+                    empty = False
+                    print(f"  ⚠️ {code} {stock['name']}: 수급이 {len(no_supply)}일 빠졌다({no_supply[0]}~{no_supply[-1]}) — {rows}")
             stats["done"] += 1
             stats["empty"] += empty
 
-        # done 만 세면 날짜가 어긋난 종목(행은 버퍼에 있다)이 이어질 때 종목마다 flush 한다
+        # done 만 세면 일봉이 빠진 종목(받은 행은 버퍼에 있다)이 이어질 때 종목마다 flush 한다
         if (stats["done"] + stats["failed"]) % _CHUNK_SIZE == 0:
             flush()
 
@@ -232,6 +240,10 @@ def main() -> int:
         "--update", action="store_true",
         help="일봉: 이미 시장 최신 거래일이면 API 호출 스킵 (수급은 매번 재수집)",
     )
+    parser.add_argument(
+        "--supply-gaps-ok", action="store_true",
+        help="일봉은 다 왔고 수급만 빠진 종목은 종료코드에 넣지 않는다(뒤에서 따로 검사하는 daily_finalize 용)",
+    )
     args = parser.parse_args()
 
     con, api = open_session(args)
@@ -249,8 +261,10 @@ def main() -> int:
     # (예: 스키마 드리프트처럼 전종목이 같은 이유로 실패) 파이프라인 전체가
     # 실패했다고 봐야 함 — Airflow 등 호출자가 감지할 수 있도록 exit code로 신호.
     # 문턱(20%)은 다른 키움 스윕과 같은 헬퍼로 공유한다(감사 H-01).
-    return finish_sweep(
-        api, con, stats, f"| 일봉 {stats['daily_rows']:,}행 수급 {stats['sd_rows']:,}행")
+    detail = f"| 일봉 {stats['daily_rows']:,}행 수급 {stats['sd_rows']:,}행"
+    if stats.get("unpaired"):
+        detail += f" 수급누락 {stats['unpaired']:,}종목"
+    return finish_sweep(api, con, {**stats, "unpaired": 0} if args.supply_gaps_ok else stats, detail)
 
 
 if __name__ == "__main__":
