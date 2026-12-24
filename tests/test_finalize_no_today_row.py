@@ -100,3 +100,32 @@ def test_sector_index_today_row(monkeypatch, hhmm, today_kept):
     dates = {r[0] for r in con.execute("SELECT date FROM sector_index")}
     assert (_ymd(0) in dates) is today_kept
     assert _ymd(1) in dates
+
+
+@pytest.mark.parametrize(("hhmm", "today_kept"), [("0830", False), ("1600", True)])
+@pytest.mark.parametrize("raw", [True, False])
+def test_standalone_daily_bars_today_row(tmp_path, monkeypatch, hhmm, today_kept, raw):
+    """A failed 16:xx ``--raw --days 5`` run cleared the next morning must not store the pre-open bar."""
+    from collectors.daily_bars import collect
+
+    _clock(monkeypatch, hhmm)
+    con = connect(str(tmp_path / "t.db"))
+    collect(_Api([_ymd(0), _ymd(1), _ymd(2)]), con, [{"code": "005930", "name": "x"}], days=5, raw=raw)
+    table = "daily_bars_raw" if raw else "daily_bars"
+    dates = {r[0] for r in con.execute(f"SELECT date FROM {table}")}  # noqa: S608
+    assert (_ymd(0) in dates) is today_kept
+    assert {_ymd(1), _ymd(2)} <= dates
+
+
+@pytest.mark.parametrize(("hhmm", "today_kept"), [("0830", False), ("1600", True)])
+def test_standalone_supply_demand_today_row(tmp_path, monkeypatch, hhmm, today_kept):
+    import collectors.supply_demand as sd
+
+    _clock(monkeypatch, hhmm)
+    rows = _StockInfo([_ymd(0), _ymd(1)]).investor_institution_by_stock()["stk_invsr_orgn"]
+    monkeypatch.setattr(sd, "_fetch_investor_flow_pages", lambda *a, **k: rows)
+    con = connect(str(tmp_path / "t.db"))
+    sd.collect(None, con, [{"code": "005930", "name": "x"}], days=5)
+    dates = {r[0] for r in con.execute("SELECT date FROM supply_demand")}
+    assert (_ymd(0) in dates) is today_kept
+    assert _ymd(1) in dates

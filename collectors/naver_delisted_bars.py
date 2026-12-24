@@ -36,6 +36,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .naver_mstock import check_transient
 from .storage import (
     CHECKED_NAVER_BARS,
     DAILY_BAR_COLUMNS,
@@ -119,6 +120,21 @@ def parse_sise(body: str, code: str) -> list[tuple]:
             volume, trade_value, "naver",
         ))
     return out
+
+
+def is_sise_body(body: str) -> bool:
+    """siseJson 응답 모양인가 — 자료가 없어도 머리행(``[['날짜', ...]]``)은 온다(2026-12-24 실측 999999·000030).
+
+    차단 페이지(HTML)·형식 변경도 HTTP 200 으로 온다. 그걸 "자료 없음"으로 보고 마커를 찍으면 그 폐지
+    종목은 ``--refetch`` 전까지 영영 안 받는다(생존편향이 조용히 되살아난다) — 마커는 이 검사를 지난 것만.
+
+    Args:
+        body: ``fetch_sise`` 가 돌려준 원문.
+
+    Returns:
+        배열의 배열로 시작하면 참. 빈 문자열(요청 실패)·HTML 은 거짓.
+    """
+    return body.lstrip().startswith("[[")
 
 
 def fetch_sise(code: str, start: str = HISTORY_START, end: str | None = None,
@@ -227,7 +243,10 @@ def main() -> int:
     """CLI 진입점 — 폐지 종목 일봉을 네이버에서 받아 ``daily_bars`` 에 넣는다.
 
     Returns:
-        프로세스 종료 코드(항상 0).
+        프로세스 종료 코드 0.
+
+    Raises:
+        SystemExit: 응답을 못 받았거나 siseJson 모양이 아닌 종목 비율이 문턱을 넘을 때(``check_transient``).
     """
     ap = argparse.ArgumentParser(description="폐지 종목 일봉 백필 (네이버)")
     ap.add_argument("--db", default=None, help="DSN (미지정 시 기본 SQLite 경로)")
@@ -249,19 +268,20 @@ def main() -> int:
     print(f"🔌 {mask_dsn(args.db)} | 대상 {len(codes)}종목 | start={args.start}"
           f"{' | DRY-RUN' if args.dry_run else ''}")
 
-    empty = rows_seen = written = 0
+    empty = failed = rows_seen = written = 0
     done_codes: list[str] = []
     today = time.strftime("%Y-%m-%d")
     t0 = time.time()
     for i, code in enumerate(codes, 1):
         body = fetch_sise(code, start=args.start)
         rows = parse_sise(body, code) if body else []
-        if not rows:
+        if not is_sise_body(body):
+            # 응답 실패(빈 본문)·차단 페이지·형식 변경 — 표시하지 않는다. "데이터 없음"으로
+            # 굳히면 영영 다시 안 받는다.
+            failed += 1
+        elif not rows:
             empty += 1
-            # 응답 자체가 실패한 경우(body 빈 문자열)는 표시하지 않는다 — 일시적
-            # 네트워크 오류를 "데이터 없음"으로 굳히면 영영 다시 안 받는다.
-            if body:
-                done_codes.append(code)
+            done_codes.append(code)
         else:
             rows_seen += len(rows)
             if not args.dry_run:
@@ -272,7 +292,7 @@ def main() -> int:
         if i % 100 == 0 or i == len(codes):
             el = time.time() - t0
             rate = i / el if el else 0
-            print(f"  [{i}/{len(codes)}] 데이터있음={i - empty} 없음={empty} "
+            print(f"  [{i}/{len(codes)}] 데이터있음={i - empty - failed} 없음={empty} 실패={failed} "
                   f"행={rows_seen:,} 기록={written:,} "
                   f"| {rate:.1f}종목/s ETA {(len(codes)-i)/rate/60 if rate else 0:.1f}분",
                   flush=True)
@@ -281,8 +301,9 @@ def main() -> int:
     if not args.dry_run:
         _mark_checked(con, done_codes, today)
     con.close()
-    print(f"DONE codes={len(codes)} 데이터있음={len(codes) - empty} 없음={empty} "
+    print(f"DONE codes={len(codes)} 데이터있음={len(codes) - empty - failed} 없음={empty} 실패={failed} "
           f"행={rows_seen} 기록={written} 완료표시={len(done_codes) if not args.dry_run else 0}")
+    check_transient(failed, len(codes))   # 받은 것은 저장·표시한 뒤에 판정한다
     return 0
 
 

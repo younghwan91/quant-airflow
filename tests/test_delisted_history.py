@@ -48,3 +48,10 @@ def test_collect_writes_adjusted_rows_and_marks_only_answered_codes(tmp_path):
     assert con.execute("SELECT count(*) FROM daily_bars").fetchone()[0] == 0      # daily_bars 는 건드리지 않는다
     marked = {r[0] for r in con.execute("SELECT code FROM backfill_markers WHERE source = ?", (CHECKED_DELISTED_HIST,))}
     assert marked == {"003450", "036840"}          # 네트워크 실패(빈 본문)는 표시하지 않아 다음에 다시 받는다
+
+
+def test_collect_does_not_mark_codes_answered_with_a_block_page(tmp_path):
+    con = _db(tmp_path)
+    stats = dh.collect(con, ["003450"], fetch=lambda c, start: "<html>차단</html>", sleep=0)
+    assert stats["failed"] == 1 and stats["empty"] == 0
+    assert con.execute("SELECT count(*) FROM backfill_markers").fetchone()[0] == 0

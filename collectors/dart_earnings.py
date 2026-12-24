@@ -207,7 +207,11 @@ async def _fetch_with_rotation(
         quarter: 1~4 분기.
 
     Returns:
-        ``(ni, nip, rev, revp, oi, oip)``. 모든 키가 020 이면 all-``None``.
+        ``(ni, nip, rev, revp, oi, oip)``. all-``None`` 은 미제출(013)뿐이다.
+
+    Raises:
+        DartQuotaExceededError: 모든 키가 020 일 때 — all-``None`` 으로 돌려주면 "안 낸 회사"와 구분이 안 돼
+            남은 종목 전부가 조용히 빠진 채 ``DONE``·exit 0 이 된다.
     """
     report_type = QUARTER_REPORT_TYPE[quarter]
     while True:
@@ -217,7 +221,7 @@ async def _fetch_with_rotation(
             return _statement_to_tuple(stmt)
         except DartQuotaExceededError:
             if ki[0] + 1 >= len(keys):
-                return (None, None, None, None, None, None)
+                raise
             ki[0] += 1
             print(f"DART 키 일한도(020) 도달 → 키{ki[0] + 1}로 로테이션 (fnlttSinglAcnt)", flush=True)
 
@@ -634,7 +638,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         today: ``"YYYYMMDD"``.
 
     Returns:
-        종료 코드 — 0 성공, 1 배치·정정공시 목록 조회 실패가 있었을 때.
+        종료 코드 — 0 성공, 1 배치·정정공시 목록 조회 실패가 있었거나 종목별 경로가 일한도로 멈췄을 때.
 
     Raises:
         DartQuotaExceededError: corp_code 매핑에서 모든 키가 일한도일 때.
@@ -711,7 +715,10 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         f = open(args.out, "a", newline="", encoding="utf-8") if args.out else None
         w = csv.writer(f) if f else None
         n = 0
+        quota_stop = ""
         for i, code in enumerate(codes, 1):
+            if quota_stop:
+                break
             if not args.db_table and (code in done or code not in corp):
                 continue
             if args.db_table and code not in corp:
@@ -724,7 +731,11 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
                 period = f"{year}Q{q}"
                 if args.db_table and (code, period) in done_periods:
                     continue
-                ni, nip, rev, revp, oi, oip = await _fetch_with_rotation(scrapers, keys, ki, code, year, q)
+                try:
+                    ni, nip, rev, revp, oi, oip = await _fetch_with_rotation(scrapers, keys, ki, code, year, q)
+                except DartQuotaExceededError:
+                    quota_stop = f"{code} {period} ({i}/{len(codes)} 종목)"
+                    break
                 await asyncio.sleep(args.sleep)
                 if not _has_figures((ni, nip, rev, revp, oi, oip)):
                     continue
@@ -742,6 +753,9 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         if args.db_table:
             con.close()
         print(f"DONE rows={n}", flush=True)
+        if quota_stop:
+            print(f"❌ 모든 DART 키 일한도(020) — {quota_stop} 에서 멈췄다, 그 뒤는 못 받았다", file=sys.stderr, flush=True)
+            return 1
         if corrections_failure:
             print(f"❌ DART 정정공시 목록 조회 실패 (status={corrections_failure})", file=sys.stderr, flush=True)
             return 1

@@ -81,7 +81,7 @@ Variables 는 `airflow-init` 이 기동 때 `.env` 값으로 `airflow variables 
 
 swing-it 코드를 부르는 태스크 셋은 `cwd="/opt/swing-it"`, `PYTHONPATH=/opt/swing-it/src` 로
 `python -m swing_it.price_adjust --rebuild-db` 를 돌린다(`daily_price_adjust`·`weekly_price_adjust`·`daily_finalize.rebuild_adjusted`).
-`collectors.data_checks` 는 DSN 을 명령줄이 아니라 `KR_QUANT_DB` 환경변수로 받는다(`dags/daily_finalize.py`).
+이 명령과 `collectors.data_checks` 는 DSN 을 명령줄이 아니라 `KR_QUANT_DB` 환경변수로 받는다(`dags/_common.py`·`dags/daily_finalize.py`).
 
 ## 3. DAG 시간표 (KST)
 
@@ -270,7 +270,7 @@ DB 서비스가 없어 `airflow-init` 이 `pg_isready` 로 기다린다. 사본�
 | `ANTHROPIC_API_KEY` | `airflow-init` → `claude_env()` | 기사·공시 LLM 판정 |
 | `SHARADAR_API_KEY` | `airflow-init` → `sharadar_env()` | 미국(중단) |
 | `TIMESCALE_HOST`·`TIMESCALE_PORT`·`TIMESCALE_DB`·`TIMESCALE_USER`·`TIMESCALE_PASSWORD` | 컨테이너 env → `timescale_dsn()`; 백업·헬스체크 스크립트 | 운영 DB 접속. `TIMESCALE_HOST` 는 `.env.example` 에 없어 직접 넣고, 포트는 5433(`docs/guide.md`) |
-| `KR_QUANT_DB` | `collectors.data_checks`(DAG 가 주입), 다른 레포·수동 마이그레이션 | DSN 한 줄 |
+| `KR_QUANT_DB` | `collectors.data_checks`·`swing_it.price_adjust`(DAG 가 주입), 다른 레포·수동 마이그레이션 | DSN 한 줄 |
 | `KR_QUANT_SQLITE_PATH` | 컨테이너 env | sqlite 기본 경로 |
 | `AIRFLOW__CORE__FERNET_KEY`·`AIRFLOW__WEBSERVER__SECRET_KEY` | Airflow | Variables 암호화·세션 |
 | `AIRFLOW_ADMIN_USER`·`AIRFLOW_ADMIN_PASSWORD` | `airflow-init` | 웹 UI 관리자 |

@@ -37,6 +37,7 @@ from typing import Any
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
+from .daily_bars import last_complete_date
 from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     INVESTOR_COLUMNS,
@@ -330,6 +331,7 @@ def collect(
     """
     cutoff = days_ago(days)
     today = time.strftime("%Y%m%d")
+    latest = last_complete_date()
     stats = {"done": 0, "skipped": 0, "failed": 0, "rows": 0}
     started = time.monotonic()
 
@@ -343,7 +345,8 @@ def collect(
             rows = _fetch_investor_flow_pages(
                 api, code, today, max_pages=max_pages, stop_at=stop_at or ""
             )
-            records = build_sd_records(code, {"stk_invsr_orgn": rows}, cutoff)
+            # 장 전·장중의 오늘 행(수급 0)은 쓰지 않는다 — combined 와 같은 가드. 레코드[1] = date.
+            records = [r for r in build_sd_records(code, {"stk_invsr_orgn": rows}, cutoff) if r[1] <= latest]
             stats["rows"] += upsert_supply_demand(con, records)
             stats["done"] += 1
 

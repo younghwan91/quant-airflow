@@ -164,6 +164,30 @@ def test_empty_probe_is_recorded_so_next_run_skips_it(tmp_path):
     con.close()
 
 
+def test_main_marks_only_real_answers_and_fails_on_block_pages(tmp_path, monkeypatch):
+    """HTTP 200 차단 페이지를 "자료 없음"으로 표시하면 그 폐지 종목은 영영 안 받는다."""
+    import pytest
+
+    import collectors.naver_delisted_bars as nd
+    from collectors.storage import connect
+
+    db = tmp_path / "t.db"
+    con = connect(db)
+    con.executemany("INSERT INTO delisted_stocks(code, name, market) VALUES(?,?,?)",
+                    [("000020", "A", "코스닥"), ("000030", "B", "코스닥"), ("000040", "C", "코스닥")])
+    con.commit()
+    con.close()
+    bodies = {"000020": "\n[['날짜', '시가']]\n", "000030": "<html>차단</html>", "000040": ""}
+    monkeypatch.setattr(nd, "fetch_sise", lambda code, start: bodies[code])
+    monkeypatch.setattr("sys.argv", ["x", "--db", str(db), "--sleep", "0"])
+    with pytest.raises(SystemExit) as e:
+        nd.main()
+    assert e.value.code not in (0, None)          # 2/3 실패 — 초록불이 아니다
+    con = connect(db)
+    assert [r[0] for r in con.execute("SELECT code FROM backfill_markers")] == ["000020"]
+    con.close()
+
+
 def test_insert_reports_actual_rows_not_attempted(tmp_path):
     """DO NOTHING 에서 '기록' 수가 실제 삽입 수여야 한다.
 

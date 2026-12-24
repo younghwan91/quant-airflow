@@ -98,7 +98,8 @@ def hide_db_dsn(
 
     **보수적으로만 바꾼다** — 아래 중 하나면 ``cmd``·``env`` 를 그대로 돌려준다:
 
-    - ``python -m collectors.<x>`` 가 아니다. 다른 레포 코드(``swing_it.price_adjust``)는
+    - ``python -m collectors.<x>`` 가 아니다. 다른 레포 코드는(``swing_it.price_adjust`` 는 처음부터
+      ``--db`` 없이 ``KR_QUANT_DB`` 로 띄운다, ``_common.run_price_adjust``)
       센티널을 모르니 바꾸면 sqlite 파일 ``env:KR_QUANT_DB`` 를 만들고 조용히 빈 DB 를 본다.
     - ``--db`` 뒤 값이 Postgres DSN 이 아니다(sqlite 경로는 비밀이 아니다).
     - ``--db`` DSN 이 서로 다른 값으로 둘 이상이다(환경변수 하나로 못 옮긴다).

@@ -1,3 +1,6 @@
+import json
+from datetime import datetime, timedelta, timezone
+
 from collectors.news_judge import (
     EVENT_TYPES, PROMPT_VERSION, SYSTEM_PROMPT, BatchResult, Judgment, build_prompt, build_request, collect,
     parse_judgment,
@@ -301,6 +304,61 @@ def test_collect_records_nothing_when_submit_fails(tmp_path):
     with pytest.raises(RuntimeError):
         _collect(con, FakeBatchAPI(fail_submit=True))
     assert con.execute("SELECT count(*) AS n FROM news_judge_batches").fetchone()["n"] == 0
+
+
+class _BrokenBatches(FakeBatchAPI):
+    """``broken`` 에 든 배치는 조회가 터진다."""
+
+    def __init__(self, *broken, **kw):
+        super().__init__(**kw)
+        self.broken = set(broken)
+
+    def ended_at(self, batch_id):
+        if batch_id in self.broken:
+            raise RuntimeError("404 not_found")
+        return super().ended_at(batch_id)
+
+
+def _seed_open_batch(con, batch_id, *, days_ago):
+    at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    con.execute("INSERT INTO news_judge_batches (batch_id, model_id, prompt_version, submitted_at, items) "
+                "VALUES (?, 'claude-haiku-5-5', ?, ?, ?)",
+                (batch_id, PROMPT_VERSION, at, json.dumps([["disclosure", "dart:old", "000660"]])))
+    con.commit()
+
+
+def test_unreadable_old_batch_does_not_stop_new_articles(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_disclosure(con)
+    _seed_open_batch(con, "msgbatch_lost", days_ago=2)
+    sleeps = []
+    api = _BrokenBatches("msgbatch_lost")
+    stats = collect(con, api, model_id="claude-haiku-5-5", today="20260906", poll_timeout_s=1e9,
+                    sleep=sleeps.append)
+
+    assert stats["target"] == 1 and stats["judged"] == 1
+    assert stats["batch_errors"] == 1 and stats["in_flight"] == 1   # main 은 exit 1
+    assert sleeps == []                                              # 안 풀릴 배치를 기다리지 않는다
+    still_open = con.execute("SELECT batch_id FROM news_judge_batches WHERE collected_at IS NULL").fetchall()
+    assert [r["batch_id"] for r in still_open] == ["msgbatch_lost"]  # 보관 기간 안 — 다음 실행이 다시 묻는다
+
+
+def test_batch_past_result_retention_is_closed_once(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_open_batch(con, "msgbatch_expired", days_ago=30)
+    first = _collect(con, _BrokenBatches("msgbatch_expired"))
+    assert first["batch_errors"] == 1 and first["in_flight"] == 0
+    again = _collect(con, _BrokenBatches("msgbatch_expired"))
+    assert again["batch_errors"] == 0
+
+
+def test_transient_poll_error_on_new_batch_is_retried_not_reported(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_disclosure(con)
+    api = _BrokenBatches("msgbatch_0")
+    stats = collect(con, api, model_id="claude-haiku-5-5", today="20260906", poll_timeout_s=1e9,
+                    sleep=lambda s: api.broken.clear())
+    assert stats["judged"] == 1 and stats["batch_errors"] == 0
 
 
 def test_collect_never_judges_old_disclosure_even_without_prior_judgment(tmp_path):
