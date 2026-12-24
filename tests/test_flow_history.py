@@ -107,7 +107,7 @@ def test_unreadable_number_fails_the_code_without_a_marker():
     api.market = api
     stats = fh.collect(api, con, ["000001", "000002"], ["program"])
 
-    assert con.execute("SELECT code, prm_net_qty FROM program_trading").fetchall() == [("000002", -5)]
+    assert [tuple(r) for r in con.execute("SELECT code, prm_net_qty FROM program_trading")] == [("000002", -5)]
     assert (stats["codes"], stats["failed"]) == (1, 1)
     assert checked_codes(con, fh.MARKERS["program"]) == {"000002"}
 
