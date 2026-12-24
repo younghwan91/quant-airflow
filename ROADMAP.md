@@ -51,7 +51,6 @@ H-04 는 코드가 고쳐졌지만(PR #48) 엔드포인트가 죽었다면 태�
 | L-02 | P3 | DSN 을 URL 인코딩 없이 조립, 마스킹 정규식이 `/` 든 비밀번호를 못 가린다(`dags/_common.py:97`, `collectors/config.py:106`) | 특수문자 비밀번호면 접속 실패·마스킹 누락 | `urllib.parse.quote` | 불필요 | #58 |
 | L-03 | P3 | `to_float_or_none` 이 숫자 `0` 을 `None` 으로(`collectors/storage.py:892`), 운영 호출 없음 | 쓰는 순간 NULL ≠ 0 위반 | 삭제하거나 `str(s) if s is not None else ""`. 고치면 `tests/test_storage_edges.py:81` 의 `xfail` 제거 | 불필요 | — |
 | L-04 | P3 | `mask_secrets` 가 `access_token=`·`myapi_key=` 를 못 가린다(`collectors/config.py:128`) | 그런 쿼리 문자열이 로그에 남는다 | 정규식 `\w*(?:api_?key\|token)`. `tests/test_config_edges.py:54` `xfail` 제거 | 불필요 | — |
-| L-05 | P3 | 백업 스크립트가 `PGPASSWORD` 를 `docker exec` 명령줄에(`scripts/backup_to_gdrive.sh:117` 외 4곳) | 덤프 동안 호스트 `ps` 에 보인다(단일 사용자 호스트라 낮음) | 컨테이너 안 로컬 소켓 접속 — `pg_hba` 확인 후 | 불필요 | — |
 | L-07 | P3 | `daily_bars --update` 가 종목마다 `MAX(date)`(`collectors/daily_bars.py:309`) | 수동 실행 ~37분(DAG 는 `--update` 안 씀) | `GROUP BY code` 한 번 | 불필요 | — |
 | L-08 | P3 | `news_judge` 기사마다 같은 종목 이력 재조회(`collectors/news_judge.py:623`), `dart_earnings` 루프 안 `set(codes)`(`collectors/dart_earnings.py:649`), `daily_bars` 종목당 커밋 | 불필요한 쿼리·커밋 | 종목별 캐시, `set` 밖으로, 버퍼·flush | 불필요 | — |
 | L-10 | P3 | `scipy`·`tenacity`·`yfinance` 는 이 레포에서 import 없음(`docker/requirements.txt:32-36`, 꺼진 Sharadar 용) | 이미지 비대 | Sharadar 블록을 주석으로 묶는다 | **§1** 재빌드 | #61 |
@@ -105,8 +104,8 @@ H-04 는 코드가 고쳐졌지만(PR #48) 엔드포인트가 죽었다면 태�
   `DART_KEY_ENV_VARS` 는 `_4` 까지 알지만 `airflow-init` 은 `_3` 까지만 시딩한다(`docker-compose.airflow.yml:91-93`, `ARCHITECTURE.md` §2).
   설정을 한 타입으로 모으고 compose 시딩 목록과 같은지 테스트로 묶는다. sqlite `SCHEMA` 와 Postgres DDL 이 둘인 것(`CLAUDE.md` §2)도
   같은 방향의 대상이다.
-- **헬스체크 커버리지.** `earnings` 실패는 태스크 상태로만 잡힌다(`CLAUDE.md` §5). 18:10 이후 태스크 실패·`daily_bars_raw` 신선도·import error
-  는 맹점이다(리뷰 N-02·N-08). 평일 틱·호가 0행도 백업 스크립트 stderr 한 줄뿐이다(`scripts/backup_to_gdrive.sh` 리뷰 N-18).
+- **헬스체크 커버리지.** `earnings` 실패는 태스크 상태로만 잡힌다(`CLAUDE.md` §5). 나머지 맹점(18:10 이후 태스크 실패·
+  `daily_bars_raw` 신선도·import error·거래일 틱 0행)은 `scripts/daily_health_check.sh` 가 본다.
 - **Postgres 경로 통합 테스트.** 테스트는 sqlite·mock 이라 `ON CONFLICT` 한 문장 내 중복 키, `%s`/`?`, date 타입 같은 PG 전용 동작을 못
   잡는다(`CLAUDE.md` §6, 4e2de05·0068e64). `storage.py` 리뷰도 `mark_checked` PG 중복 코드·`_upsert` 컬럼 보존 비대칭에 테스트가 없다고
   적는다. CI 에 일회용 TimescaleDB 서비스 컨테이너를 띄워 `init_timescale.sql`+migrations 를 적용하고 upsert 를 돌리는 단계가 후보다.

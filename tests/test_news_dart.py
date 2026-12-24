@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from krx_news_client import DartQuotaExceededError
@@ -59,12 +60,14 @@ class _FakeScraper:
 
     _by_key: dict[str, object] = {}
     calls: list[str] = []
+    windows: list[str] = []
 
     def __init__(self, api_key: str) -> None:
         self.api_key = api_key
         _FakeScraper.calls.append(api_key)
 
-    async def scrape_disclosures(self):
+    async def scrape_disclosures(self, *, bgn_de):
+        _FakeScraper.windows.append(bgn_de)
         outcome = _FakeScraper._by_key[self.api_key]
         if isinstance(outcome, Exception):
             raise outcome
@@ -80,7 +83,7 @@ def test_scrape_with_rotation_returns_first_success(monkeypatch):
     _FakeScraper._by_key = {"key1": disclosures}
     monkeypatch.setattr(news_dart, "DartScraper", _FakeScraper)
 
-    result = asyncio.run(_scrape_with_rotation(["key1"]))
+    result = asyncio.run(_scrape_with_rotation(["key1"], "20260901"))
 
     assert result == disclosures
     assert _FakeScraper.calls == ["key1"]
@@ -95,7 +98,7 @@ def test_scrape_with_rotation_moves_to_next_key_on_quota_exhaustion(monkeypatch)
     }
     monkeypatch.setattr(news_dart, "DartScraper", _FakeScraper)
 
-    result = asyncio.run(_scrape_with_rotation(["key1", "key2"]))
+    result = asyncio.run(_scrape_with_rotation(["key1", "key2"], "20260901"))
 
     assert result == disclosures
     assert _FakeScraper.calls == ["key1", "key2"]
@@ -110,7 +113,7 @@ def test_scrape_with_rotation_raises_when_all_keys_exhausted(monkeypatch):
     monkeypatch.setattr(news_dart, "DartScraper", _FakeScraper)
 
     with pytest.raises(DartQuotaExceededError):
-        asyncio.run(_scrape_with_rotation(["key1", "key2"]))
+        asyncio.run(_scrape_with_rotation(["key1", "key2"], "20260901"))
 
     assert _FakeScraper.calls == ["key1", "key2"]
 
@@ -122,22 +125,27 @@ def test_collect_raises_without_dart_key(monkeypatch):
         asyncio.run(news_dart.collect(None))
 
 
-def test_weekday_zero_disclosures_only_warns(capsys):
-    from datetime import date
-
-    monday, saturday = date(2026, 12, 7), date(2026, 12, 5)
-    assert news_dart.warn_if_weekday_empty({"fetched": 0, "disclosures": 0}, monday) is True
-    assert "⚠️" in capsys.readouterr().out
-    assert news_dart.warn_if_weekday_empty({"fetched": 0, "disclosures": 0}, saturday) is False
-    assert news_dart.warn_if_weekday_empty({"fetched": 3, "disclosures": 3}, monday) is False
-    assert capsys.readouterr().out == ""
+def _collect_with(monkeypatch, con, outcome):
+    _FakeScraper.calls, _FakeScraper.windows = [], []
+    _FakeScraper._by_key = {"key1": outcome}
+    monkeypatch.setattr(news_dart, "DartScraper", _FakeScraper)
+    monkeypatch.setattr(news_dart, "collect_keys", lambda: ["key1"])
+    return asyncio.run(news_dart.collect(con))
 
 
-def test_main_exits_zero_with_warning_on_empty_weekday(tmp_path, monkeypatch, capsys):
-    async def _empty(con):
-        return {"fetched": 0, "disclosures": 0}
+def test_collect_window_reaches_back_over_a_weekend(tmp_path, monkeypatch):
+    """라이브러리 기본 창(전일~당일)이면 월요일 실행이 금요일 저녁 공시를 영영 못 본다."""
+    con = connect(tmp_path / "t.db")
+    stats = _collect_with(monkeypatch, con, [_disclosure("dart:fri")])
 
-    monkeypatch.setattr(news_dart, "collect", _empty)
-    monkeypatch.setattr("sys.argv", ["news_dart", "--db", str(tmp_path / "t.db")])
-    assert news_dart.main() == 0
-    assert "fetched=0" in capsys.readouterr().out
+    assert stats == {"fetched": 1, "disclosures": 1}
+    (bgn_de,) = _FakeScraper.windows
+    start = datetime.strptime(bgn_de, "%Y%m%d").date()
+    assert (datetime.now(ZoneInfo("Asia/Seoul")).date() - start).days >= 4   # 금요일 휴장이 낀 월·화 연휴까지
+
+
+def test_collect_raises_when_the_whole_window_is_empty(tmp_path, monkeypatch):
+    """일주일 창이 0건이면 휴일이 아니라 장애다 — 라이브러리는 API 오류를 빈 목록으로 돌려준다(CLAUDE.md §5)."""
+    con = connect(tmp_path / "t.db")
+    with pytest.raises(RuntimeError, match="0건"):
+        _collect_with(monkeypatch, con, [])

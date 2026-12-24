@@ -406,6 +406,21 @@ def test_collect_never_judges_old_disclosure_even_without_prior_judgment(tmp_pat
     assert con.execute("SELECT count(*) AS n FROM news_judgments").fetchone()["n"] == 0
 
 
+def test_collect_lower_bound_is_kst_midnight(tmp_path, monkeypatch):
+    """오프셋 없는 날짜면 Postgres(세션 UTC)가 09:00 KST 로 읽어 하한 날 공시(00:00 KST)가 통째로 빠진다."""
+    from datetime import datetime, timedelta
+
+    from collectors import news_judge
+
+    seen = []
+    monkeypatch.setattr(news_judge, "_pending_items", lambda con, since: seen.append(since) or [])
+    _collect(connect(tmp_path / "t.db"), FakeBatchAPI())
+
+    (since,) = seen
+    bound = datetime.fromisoformat(since)
+    assert bound.utcoffset() == timedelta(hours=9) and (bound.hour, bound.minute) == (0, 0)
+
+
 def test_claude_batch_api_never_retries_create(monkeypatch):
     # SDK 기본 max_retries=2 는 5xx 뒤 create 를 다시 보낸다 — 배치가 이미 생겼으면 두 번 과금.
     import sys

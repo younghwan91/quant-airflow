@@ -31,7 +31,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .naver_delisted_bars import fetch_sise, is_sise_body, parse_sise
-from .naver_mstock import check_transient
+from .naver_mstock import check_transient, is_stock_code
 from .storage import (
     CHECKED_DELISTED_HIST,
     DAILY_BAR_COLUMNS,
@@ -87,19 +87,19 @@ def parse_kind(body: str) -> list[tuple[str, str, str, str]]:
         body: ``fetch_kind_html`` 이 돌려준 HTML.
 
     Returns:
-        6자리 코드·``YYYY-MM-DD`` 폐지일이 맞는 행만 담은 ``(code, delist_date, name, reason)`` 리스트.
+        주식 코드(``is_stock_code``)·``YYYY-MM-DD`` 폐지일이 맞는 행만 담은 ``(code, delist_date, name, reason)`` 리스트.
     """
     out = []
     for row in _TR.findall(body):
         cells = [html.unescape(_TAG.sub("", c)).strip() for c in _TD.findall(row)]
-        if len(cells) < 5 or not re.fullmatch(r"\d{6}", cells[2]) or not _DATE.match(cells[3]):
+        if len(cells) < 5 or not is_stock_code(cells[2]) or not _DATE.match(cells[3]):
             continue
         out.append((cells[2], cells[3], cells[1], cells[4]))
     return out
 
 
 def target_codes(con: Any, kind_codes: set[str], *, refetch: bool = False) -> list[str]:
-    """KIND ∪ delisted_stocks(6자리, 코넥스 제외) − stocks(지금 상장) − 이미 받은 코드.
+    """KIND ∪ delisted_stocks(주식 코드, 코넥스 제외) − stocks(지금 상장) − 이미 받은 코드.
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -110,7 +110,7 @@ def target_codes(con: Any, kind_codes: set[str], *, refetch: bool = False) -> li
         정렬된 대상 종목코드 리스트.
     """
     dl = {r[0] for r in fetchall(con, "SELECT code, market FROM delisted_stocks") if
-          re.fullmatch(r"\d{6}", r[0] or "") and r[1] != "코넥스"}
+          is_stock_code(r[0]) and r[1] != "코넥스"}
     listed = {r[0] for r in fetchall(con, "SELECT code FROM stocks")}
     done = set() if refetch else {
         r[0] for r in fetchall(con, "SELECT code FROM backfill_markers WHERE source = ?", (CHECKED_DELISTED_HIST,))}

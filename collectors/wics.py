@@ -131,14 +131,20 @@ def snapshot(fetcher: Fetcher, day: dt.date) -> tuple[list[tuple], int]:
         (``wics_membership`` 행들, 중분류·WI26 둘 다 없는 구성원 수).
 
     Raises:
-        RuntimeError: 섹터 응답이 전부 비었을 때.
+        RuntimeError: 섹터 응답이 하나라도 비었을 때.
     """
     sector: dict[str, tuple[str, str | None]] = {}
+    empty = []
     for s in SECTORS:
-        for x in fetcher.members(day, s):
+        members = fetcher.members(day, s)
+        if not members:
+            empty.append(s)
+        for x in members:
             sector[x["CMP_CD"]] = (x.get("SEC_CD") or s, _strip(x.get("SEC_NM_KOR")))
-    if not sector:
-        raise RuntimeError(f"{day}: WICS 섹터 응답이 전부 비었다 — 거래일인데 0건")
+    # 열 섹터는 2019-01-02 부터 418주 모두 구성종목이 있었다(가장 적은 주가 G50 7종목). 하나라도 비면 못 받은 것인데,
+    # 그대로 적재하면 그 날짜는 ``have`` 에 들어 다시 받지 않는다 — 섹터 하나가 영영 빠진 스냅샷이 남는다.
+    if empty:
+        raise RuntimeError(f"{day}: WICS 섹터 {','.join(empty)} 응답이 비었다 — 거래일인데 0건")
     groups: dict[str, dict[str, tuple[str, str | None]]] = {"ind": {}, "wi": {}}
     for kind, codes in (("ind", INDUSTRIES), ("wi", WI26)):
         for g in codes:
@@ -179,7 +185,7 @@ def collect(con: Any, fetcher: Fetcher, *, since: dt.date, until: dt.date) -> di
         ``weeks``·``already``·``written``·``rows``·``unassigned`` 건수.
 
     Raises:
-        RuntimeError: 어느 거래일의 섹터 응답이 전부 비었을 때.
+        RuntimeError: 어느 거래일의 섹터 응답이 하나라도 비었을 때.
     """
     days = [_as_date(r[0]) for r in fetchall(
         con, "SELECT date FROM daily_bars WHERE code='005930' AND date >= ? AND date <= ?",
