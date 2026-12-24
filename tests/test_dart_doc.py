@@ -346,6 +346,52 @@ def test_shares_fallback_to_voting_rights_table():
     assert sh.asof == date(2010, 3, 31)
 
 
+def _shares_table(value: str, unit: str) -> str:
+    return _table(_row("(2007.12.31현재 )", unit)) + _table(
+        _row('<TH ROWSPAN="2">구 분</TH>', '<TH COLSPAN="3">주식의 종류</TH>', tag="TH"),
+        _row("보통주", "우선주", "합계", tag="TH"),
+        _row("Ⅰ. 발행할 주식의 총수", "100,000", "-", "100,000"),
+        _row("Ⅳ. 발행주식의 총수 (Ⅱ-Ⅲ)", f'<TE ACODE="ISU_STK3">{value}</TE>', '<TE ACODE="ISU_STK3">200</TE>',
+             f'<TE ACODE="SUM_ISU_STK3">{value}</TE>'),
+    )
+
+
+def _voting_table(value: str, unit: str = "(단위 : 주)") -> str:
+    return "<P>5. 의결권 현황</P>" + _table(_row("[2007. 12. 31 현재]", unit)) + _table(
+        _row('<TH COLSPAN="2">구 분</TH>', "주식수", tag="TH"),
+        _row('<TD ROWSPAN="2">발행주식총수(A)</TD>', "보통주", value),
+        _row("우선주", "-"),
+    )
+
+
+@pytest.mark.parametrize(("value", "unit", "common", "preferred"), [
+    ("2,500", "(단위 : 천주)", 2_500_000, 200_000),        # 005500 2007 사업보고서
+    ("23", "(단위 : 백만주)", 23_000_000, 200_000_000),     # 052220
+    ("250", "(단위: 만 주)", 2_500_000, 2_000_000),
+    ("2,500", "(단위 : 천원, 주)", 2_500, 200),             # 천원은 주식수 단위가 아니다
+    ("2,500", "", 2_500, 200),
+    ("5,500,000", "(단위 : 천주)", 5_500_000, 200),         # 000520 2013Q3 — 머리만 천주, 숫자는 주
+])
+def test_shares_follow_the_unit_header(value, unit, common, preferred):
+    """단위 머리를 안 보면 250만 주 회사가 2,500주로 들어간다(2026-12-24 실측 20종목 232건)."""
+    sh = dd.extract_shares(dd.parse_blocks(_doc("<P>4. 주식의 총수 등</P>", _shares_table(value, unit))))
+    assert (sh.common, sh.preferred, sh.total) == (common, preferred, common)
+    assert sh.asof == date(2007, 12, 31)
+
+
+def test_voting_table_shares_follow_the_unit_header():
+    sh = dd.extract_shares(dd.parse_blocks(_doc(_voting_table("35,931", "(단위 : 천주)"))))   # 011150 2009
+    assert (sh.common, sh.method) == (35_931_000, "voting")
+
+
+def test_zero_common_shares_is_unknown_not_a_value():
+    """Ⅳ 행이 0 이면 의결권 현황 표를 본다(024900 2007Q4: 0 → 3,256,498). 거기도 0·빈칸이면 None(D-2)."""
+    zero = _shares_table("0", "(단위 : 주)").replace(">200<", ">0<")
+    sh = dd.extract_shares(dd.parse_blocks(_doc(zero, _voting_table("3,256,498"))))
+    assert (sh.common, sh.method) == (3_256_498, "voting")
+    assert dd.extract_shares(dd.parse_blocks(_doc(zero, _voting_table("-")))) is None
+
+
 def test_doc_files_puts_main_document_first():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
