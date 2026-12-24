@@ -900,7 +900,7 @@ EOF
 ```
 
 Run: `docker compose -f docker-compose.airflow.yml config --quiet 2>&1 | head -3; echo "rc=$?"`
-Expected: 경고는 있어도(`.env` 변수 미설정) 문법 오류 없이 rc=0. (`.env` 가 없어 `required variable` 오류가 나면 `env ALERT_WEBHOOK_URL= AIRFLOW_META_USER=x AIRFLOW_META_PASSWORD=x AIRFLOW_META_DB=x AIRFLOW__CORE__FERNET_KEY=x AIRFLOW__WEBSERVER__SECRET_KEY=x TIMESCALE_DB=x TIMESCALE_USER=x TIMESCALE_PASSWORD=x KR_QUANT_SQLITE_PATH=x docker compose -f docker-compose.airflow.yml config --quiet` 로 다시.)
+Expected: 경고는 있어도(`.env` 변수 미설정) 문법 오류 없이 rc=0. (`.env` 가 없어 `required variable` 오류가 나면 `env ALERT_WEBHOOK_URL= AIRFLOW_META_USER=x AIRFLOW_META_PASSWORD=x AIRFLOW_META_DB=x AIRFLOW__CORE__FERNET_KEY=x AIRFLOW__WEBSERVER__SECRET_KEY=x TIMESCALE_DB=x TIMESCALE_USER=x TIMESCALE_PASSWORD=x KR_QUANT_SQLITE_PATH=x docker compose -f docker-compose.airflow.yml config --quiet` 로 다시.) <!-- allowlist-secret -->
 
 - [ ] **Step 2: `.env.example`**
 

@@ -40,7 +40,8 @@ def daily_news() -> None:
         """DART 공시를 ``disclosures`` 에 수집한다."""
         run_news_dart()
 
-    # DART 수집이 실패해도 이미 쌓인 공시·기사 판정은 돈다 — 런 자체는 실패 태스크로 빨갛게 남는다.
+    # DART 수집이 실패해도 이미 쌓인 공시·기사 판정은 돈다. Airflow 는 마지막 태스크로 런 상태를 정하므로 그때도 **런은
+    # success 로 남는다** — 실패는 태스크 상태·알림(on_failure_callback)으로 본다, dag_run.state 로 보지 않는다.
     # (토스 collect_toss_news 는 2026-12-07 제거, #62 — 토스가 2026-10-30~ 비브라우저 요청을 막는다.)
     @task(**{**DEFAULT_TASK_KW, "trigger_rule": "all_done"})
     def judge_news() -> None:

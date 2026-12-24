@@ -36,14 +36,19 @@ ts_db=$(env_get TIMESCALE_DB)
 ts_container=$(env_get BACKUP_DB_CONTAINER)
 ts_container=${ts_container:-quant-airflow-timescaledb-replica-1}
 
+# 조회마다 시한을 둔다. 2026-10-13 락 사고 때 11:35·18:10 두 실행이 첫 줄에서 멈춰 이튿날 06:05 에야 이어졌고,
+# 알림은 스크립트 끝에서 한 번에 보내므로 DB 가 가장 아픈 날 경보가 0건이었다. 서버 쪽 시한(PGOPTIONS)은 락 대기를
+# 끊고, 바깥 timeout 은 docker·접속이 걸린 경우를 끊는다. 평소 점검 전체가 3초다.
+QUERY_TIMEOUT=(timeout 60 docker exec -e "PGOPTIONS=-c statement_timeout=30s")
+
 meta_q() {
-    docker exec quant-airflow-airflow-meta-db-1 \
+    "${QUERY_TIMEOUT[@]}" quant-airflow-airflow-meta-db-1 \
         psql -U "$meta_user" -d "$meta_db" -tAc "$1" 2>/dev/null
 }
 
 # 인자는 psql 옵션 그대로(-c "..." 또는 -tAc "...").
 ts_psql() {
-    docker exec "$ts_container" psql -U "$ts_user" -d "$ts_db" "$@"
+    "${QUERY_TIMEOUT[@]}" "$ts_container" psql -U "$ts_user" -d "$ts_db" "$@"
 }
 
 report_coverage() {
@@ -132,6 +137,14 @@ SELECT COUNT(*) FROM stocks s
     if [ "$market_open" = "t" ] && [ -n "$bars_missing" ] && [ "$bars_missing" -ge 100 ] 2>/dev/null; then
         warn "daily_bars $today 누락 ${bars_missing}종목 — 오늘 틱은 있는데 일봉이 없다, 16:00 수집 실패 의심"
     fi
+
+    # 거꾸로도 본다: 일봉이 있으면 장이 열린 날인데 틱이 0행이면 scalp-it 실시간 수집이 죽은 날이다. 틱은 소급해서
+    # 못 받는다 — 2026-10-28(일봉 2,634행)·11-10(2,638행) 이틀치 틱을 통째로 잃었는데 여기서는 휴장일로 보고 넘어갔다.
+    local bars_today
+    bars_today=$(ts_psql -tAc "SELECT COUNT(*) FROM daily_bars WHERE date = '$today'" 2>/dev/null | tr -d '[:space:]')
+    if [ "$market_open" = "f" ] && [ "${bars_today:-0}" -ge 100 ] 2>/dev/null; then
+        warn "ticks $today 0행 — 일봉은 ${bars_today}종목 있다(장이 열린 날). scalp-it 실시간 틱 수집이 죽었다"
+    fi
 }
 
 report_short_selling() {
@@ -188,11 +201,12 @@ SELECT string_agg(DISTINCT dag_id || '.' || task_id, ',')
 
 report_paused() {
     local paused
-    paused=$(meta_q "
+    if ! paused=$(meta_q "
 SELECT string_agg(dag_id, ',' ORDER BY dag_id)
   FROM dag
- WHERE is_paused AND is_active;" | tr -d '[:space:]')
-    if [ -z "$paused" ]; then
+ WHERE is_paused AND is_active;" | tr -d '[:space:]'); then
+        warn "paused 인 DAG: Airflow 메타 DB 조회 실패"
+    elif [ -z "$paused" ]; then
         log "paused 인 DAG: 없음"
     else
         warn "paused 라 안 도는 DAG: $paused  (안 돌릴 거면 schedule=None 으로 코드에 적을 것)"
