@@ -217,7 +217,7 @@ CREATE TABLE IF NOT EXISTS short_selling (
     close           INTEGER,
     volume          INTEGER,
     short_qty       INTEGER,   -- 당일 공매도 수량 (shrts_qty)
-    short_balance   INTEGER,   -- 공매도 잔고 수량 (ovr_shrts_qty)
+    short_balance   INTEGER,   -- 요청 시작일부터 누적 공매도량, 잔고가 아니다 (ovr_shrts_qty)
     short_ratio     REAL,      -- 공매도 비중 % (trde_wght)
     short_avg_price INTEGER,   -- 공매도 평균가 (shrts_avg_pric)
     short_value     INTEGER,   -- 공매도 거래대금 (shrts_trde_prica)
