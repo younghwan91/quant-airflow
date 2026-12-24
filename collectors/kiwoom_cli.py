@@ -173,12 +173,17 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
 
     - 시도(``done + failed``) 중 실패 비율이 ``max_fail_ratio`` 초과
     - 시도도 건너뜀(``skipped``)도 0 — 아무것도 안 했는데 성공으로 끝난 런
+    - 응답이 통째로 빈 종목(``empty``, ``combined`` 만 센다)이 유니버스의 ``max_fail_ratio`` 초과 — 원천 장애·응답 키 변경
+
+    마지막 규칙이 "적재 0행이면 실패" 가 아닌 이유: 상장 직후 종목만 부른 ``daily_collection_catchup`` 은
+    ``done=1 skip=2638 · 0행`` 이 정상이고(2026-11-24~12-24 23런 중 10), 연휴로 창(``--daily-days 3``)에 거래일이 없는
+    ``daily_finalize`` 도 0행이 정상이다. 그래서 창으로 자르기 전 응답을 보고, 건너뛴 종목까지 분모에 넣는다.
 
     전부 건너뛴 런(``--resume``/``--update`` 로 이미 최신, 예: ``daily_collection_catchup`` 의
     ``done=0 skip=2638``)은 정상이므로 0 이다.
 
     Args:
-        stats: ``done``·``failed``·``skipped`` 카운터(없는 키는 0).
+        stats: ``done``·``failed``·``skipped``·``empty`` 카운터(없는 키는 0).
         max_fail_ratio: 실패로 볼 실패율 문턱.
 
     Returns:
@@ -191,6 +196,10 @@ def sweep_exit_code(stats: SweepStats, *, max_fail_ratio: float = MAX_FAIL_RATIO
         return 1
     if attempted and failed / attempted > max_fail_ratio:
         print(f"❌ 실패율 {failed}/{attempted} > {max_fail_ratio:.0%} — 비정상 종료", flush=True)
+        return 1
+    empty = stats.get("empty", 0)
+    if empty and empty / (attempted + skipped) > max_fail_ratio:
+        print(f"❌ 빈 응답 {empty}/{attempted + skipped} > {max_fail_ratio:.0%} — 비정상 종료(CLAUDE.md §5)", flush=True)
         return 1
     return 0
 
