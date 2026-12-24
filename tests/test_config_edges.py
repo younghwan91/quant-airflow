@@ -51,9 +51,38 @@ def test_mask_secrets_masks_query_keys_case_insensitively():
     assert mask_secrets("u?token=zz end") == "u?token=*** end"
 
 
-@pytest.mark.xfail(strict=True, reason="AUDIT_MASTER L-04: 정규식 \\b 때문에 access_token= 처럼 앞에 단어 문자가 붙으면 못 가린다")
-def test_mask_secrets_masks_prefixed_token_names():
-    assert "abc" not in mask_secrets("GET /t?access_token=abc")
+_FAKE = "ab12" * 10   # DART 키와 같은 40자리 — 소스에 통째로 적지 않는다(시크릿 스캐너)
+
+
+@pytest.mark.parametrize("name", [
+    "crtfc_key", "api_key", "apikey", "appkey", "app_key", "secretkey", "appsecret", "auth_key", "serviceKey",
+    "access_token", "token", "myapi_key",
+])
+def test_mask_secrets_knows_the_parameter_names_of_every_source(name):
+    """DART 의 ``crtfc_key`` 가 빠져 있어, 클라이언트의 재시도 경고(요청 URL 통째)가 키를 그대로 찍을 수 있었다."""
+    url = f"Client error '500' for url 'https://opendart.fss.or.kr/api/list.json?a=1&{name}={_FAKE}&page_no=2'"
+    out = mask_secrets(url)
+    assert _FAKE not in out
+    assert f"{name}=***&page_no=2'" in out   # 진단에 필요한 나머지는 남는다
+
+
+@pytest.mark.parametrize("text", [
+    f"params={{'crtfc_key': '{_FAKE}', 'page_no': '1'}}",
+    f'{{"appkey": "{_FAKE}", "grant_type": "client_credentials"}}',
+    f"Authorization: Bearer {_FAKE}",
+    f"POST https://discord.com/api/webhooks/123/{_FAKE} 404",
+])
+def test_mask_secrets_covers_bodies_headers_and_webhooks(text):
+    out = mask_secrets(text)
+    assert _FAKE not in out and "***" in out
+
+
+@pytest.mark.parametrize("text", [
+    "8005:Token이 유효하지 않습니다", "usage: cache_read_input_tokens=512 input_tokens=90", "정정공시 3건 조회 (key=005930)",
+    "bearer 없음", "token 만료",
+])
+def test_mask_secrets_leaves_diagnostics_alone(text):
+    assert mask_secrets(text) == text
 
 
 def test_mask_secrets_combines_dsn_and_query_masking():

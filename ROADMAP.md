@@ -50,7 +50,6 @@ H-04 는 코드가 고쳐졌지만(PR #48) 엔드포인트가 죽었다면 태�
 | L-01 | P2 | `supply_demand` 투자자 11개 컬럼이 정본 DDL 에서 `INTEGER`(`sql/init_timescale.sql:185-195`) | 한 값이 21억을 넘으면 100종목 청크 flush 전체가 죽는다(드묾). §2 "수량은 BIGINT" | 운영 DB 타입 확인 뒤 migration | **§1** 압축 하이퍼테이블 타입 변경 | — |
 | L-02 | P3 | DSN 을 URL 인코딩 없이 조립, 마스킹 정규식이 `/` 든 비밀번호를 못 가린다(`dags/_common.py:97`, `collectors/config.py:106`) | 특수문자 비밀번호면 접속 실패·마스킹 누락 | `urllib.parse.quote` | 불필요 | #58 |
 | L-03 | P3 | `to_float_or_none` 이 숫자 `0` 을 `None` 으로(`collectors/storage.py:892`), 운영 호출 없음 | 쓰는 순간 NULL ≠ 0 위반 | 삭제하거나 `str(s) if s is not None else ""`. 고치면 `tests/test_storage_edges.py:81` 의 `xfail` 제거 | 불필요 | — |
-| L-04 | P3 | `mask_secrets` 가 `access_token=`·`myapi_key=` 를 못 가린다(`collectors/config.py:128`) | 그런 쿼리 문자열이 로그에 남는다 | 정규식 `\w*(?:api_?key\|token)`. `tests/test_config_edges.py:54` `xfail` 제거 | 불필요 | — |
 | L-07 | P3 | `daily_bars --update` 가 종목마다 `MAX(date)`(`collectors/daily_bars.py:309`) | 수동 실행 ~37분(DAG 는 `--update` 안 씀) | `GROUP BY code` 한 번 | 불필요 | — |
 | L-08 | P3 | `news_judge` 기사마다 같은 종목 이력 재조회(`collectors/news_judge.py:623`), `dart_earnings` 루프 안 `set(codes)`(`collectors/dart_earnings.py:649`), `daily_bars` 종목당 커밋 | 불필요한 쿼리·커밋 | 종목별 캐시, `set` 밖으로, 버퍼·flush | 불필요 | — |
 | L-10 | P3 | `scipy`·`tenacity`·`yfinance` 는 이 레포에서 import 없음(`docker/requirements.txt:32-36`, 꺼진 Sharadar 용) | 이미지 비대 | Sharadar 블록을 주석으로 묶는다 | **§1** 재빌드 | #61 |
