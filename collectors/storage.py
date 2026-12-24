@@ -898,42 +898,59 @@ def _upsert(
     return affected if on_conflict == "nothing" else len(records)
 
 
-def to_int(s: object) -> int:
-    """Kiwoom numeric strings (``'+322500'``, ``'-1979879'``, ``''``) → int.
+def _kiwoom_number(s: object) -> str:
+    """키움 숫자 문자열에서 ``+`` 를 떼고 겹친 음수 부호 ``--`` 를 ``-`` 로 줄인다. 빈 값은 ``"0"``.
+
+    프로그램 매매 TR 은 음수를 ``"--4756"`` 으로 준다(ka90005 는 scalp-it 실측, ka90013 은 DB 로 추정). ``int()`` 가
+    못 읽는 것을 0 으로 삼키던 동안 ``program_trading`` 순매도일 2,747일(005930·000660)이 전부 순매수 0 으로 들어갔다.
 
     Args:
         s: 부호 붙은 숫자 문자열(또는 아무 값).
 
     Returns:
-        정수 값. 파싱할 수 없으면 0.
+        ``int()``·``float()`` 에 넣을 문자열.
     """
     text = str(s or "").replace("+", "").strip()
-    try:
-        return int(text)
-    except ValueError:
-        return 0
+    return (text[1:] if text.startswith("--") else text) or "0"
+
+
+def to_int(s: object) -> int:
+    """Kiwoom numeric strings (``'+322500'``, ``'-1979879'``, ``'--4756'``, ``''``) → int.
+
+    못 읽는 글자를 0 으로 바꾸지 않는다 — 0 은 "없음" 이지 "모름" 이 아니다(CLAUDE.md §3). NULL 로도 넘기지 않는다:
+    upsert 가 이미 있는 맞는 값을 NULL 로 덮고 런은 초록으로 끝난다. 예외면 그 종목만 실패로 세고 기존 행이 남는다.
+
+    Args:
+        s: 부호 붙은 숫자 문자열(또는 아무 값).
+
+    Returns:
+        정수 값. 빈 값(``None``·``""``)은 0.
+
+    Raises:
+        ValueError: 비어 있지 않은데 정수로 읽을 수 없을 때.
+    """
+    return int(_kiwoom_number(s))
 
 
 def to_float(s: object) -> float:
-    """Kiwoom numeric strings (``'+1.75'``, ``'-3.09'``, ``''``) → float.
+    """Kiwoom numeric strings (``'+1.75'``, ``'-3.09'``, ``'--3.09'``, ``''``) → float.
 
     Args:
         s: 부호 붙은 숫자 문자열(또는 아무 값).
 
     Returns:
-        실수 값. 파싱할 수 없으면 0.0 — "없음" 을 구분해야 하면 :func:`to_float_or_none`.
+        실수 값. 빈 값은 0.0 — "없음" 을 구분해야 하면 :func:`to_float_or_none`.
+
+    Raises:
+        ValueError: 비어 있지 않은데 실수로 읽을 수 없을 때(:func:`to_int` 와 같은 이유).
     """
-    text = str(s or "").replace("+", "").strip()
-    try:
-        return float(text)
-    except ValueError:
-        return 0.0
+    return float(_kiwoom_number(s))
 
 
 def to_float_or_none(s: object) -> float | None:
     """콤마 섞인 숫자 문자열 → float, 파싱 불가면 ``None``.
 
-    :func:`to_float` 와 달리 실패를 ``0.0`` 이 아니라 ``None`` 으로 돌려준다 —
+    :func:`to_float` 와 달리 빈 값·실패를 ``None`` 으로 돌려준다 —
     "값이 0" 과 "값이 없음" 이 다른 재무·컨센서스 필드용이다(0.0 으로 뭉개면
     커버리지 없는 종목이 목표주가 0원으로 보인다). dart_earnings 와
     naver_consensus 가 같은 6줄을 한 벌씩 들고 있었다.

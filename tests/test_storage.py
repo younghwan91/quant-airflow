@@ -35,11 +35,12 @@ def test_to_int_handles_kiwoom_strings():
     assert to_int("-1979879") == -1979879
     assert to_int("") == 0
     assert to_int(None) == 0
-    assert to_int("abc") == 0
+    assert to_int("--4756") == -4756   # 프로그램 매매 TR 의 음수 — 0 으로 읽혀 순매도일이 전부 순매수 0 이었다
 
 
 def test_to_float_handles_signs():
     assert to_float("+7.86") == 7.86
+    assert to_float("--3.09") == -3.09
     assert to_float("") == 0.0
 
 

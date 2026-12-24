@@ -165,8 +165,8 @@ def collect(api: Any, con: Any, codes: list[str], what: list[str], *, since: str
             progress_every: int = 50) -> dict[str, int]:
     """종목마다 고른 종류(공매도·신용·프로그램)를 기존 최소 날짜 전날까지 거슬러 받아 적재한다.
 
-    끝낸 종목은 종류별 ``backfill_markers`` 에 남겨 재실행 때 건너뛴다. 종목 단위 ``KiwoomAPIError`` 는
-    실패로 세고 다음 종목으로 넘어간다.
+    끝낸 종목은 종류별 ``backfill_markers`` 에 남겨 재실행 때 건너뛴다. 종목 단위 ``KiwoomAPIError`` 와 못 읽는
+    숫자(``ValueError``)는 실패로 세고 다음 종목으로 넘어간다.
 
     Args:
         api: 키움 클라이언트(``open_session`` 결과).
@@ -214,6 +214,9 @@ def collect(api: Any, con: Any, codes: list[str], what: list[str], *, since: str
         except KiwoomAPIError as e:
             stats["failed"] += 1
             print(f"  ⚠️ {code}: rc={e.code} {e.message[:60]}", flush=True)
+        except ValueError as e:   # to_int·to_float 가 못 읽은 값 — 적재도 마커도 없이 다음 종목
+            stats["failed"] += 1
+            print(f"  💥 {code}: {e}", flush=True)
         if i % progress_every == 0 or i == len(codes):
             el = time.monotonic() - t0
             print(f"  [{i}/{len(codes)}] {stats} {el / 60:.0f}m ETA {el / i * (len(codes) - i) / 60:.0f}m"
@@ -228,7 +231,7 @@ def main() -> int:
         종료 코드 0.
 
     Raises:
-        SystemExit: ``--what`` 이 잘못됐거나, 처리한 종목이 있는데 0행일 때.
+        SystemExit: ``--what`` 이 잘못됐거나, 처리했거나 실패한 종목이 있는데 0행일 때.
     """
     ap = add_common_args(argparse.ArgumentParser(description=__doc__.split("\n")[0]))
     ap.add_argument("--what", default="short,credit", help="short,credit,program 중 쉼표 구분")
@@ -244,7 +247,7 @@ def main() -> int:
     stats = collect(api, con, codes, what, since=args.since)
     api.close()
     print(f"\n✅ 완료: {stats}")
-    if stats["codes"] and not any(stats[w] for w in what):
+    if (stats["codes"] or stats["failed"]) and not any(stats[w] for w in what):
         raise SystemExit("0행 — 빈 응답을 성공으로 넘기지 않는다")
     return 0
 

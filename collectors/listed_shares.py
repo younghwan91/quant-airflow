@@ -90,8 +90,8 @@ def collect(
             raw_shares = resp.get(_SHARES_FIELD)
             shares = to_int(raw_shares) * _SHARES_UNIT_MULTIPLIER
             if shares <= 0:
-                # **0 을 적재하면 안 된다.** `to_int` 는 파싱 실패(필드 누락, 빈
-                # 문자열, 쓰레기값)를 0 으로 돌려주므로, 그대로 쓰면 파서가 만들어낸
+                # **0 을 적재하면 안 된다.** `to_int` 는 빈 값(필드 누락, 빈
+                # 문자열)을 0 으로 돌려주므로, 그대로 쓰면 파서가 만들어낸
                 # 0 이 진짜 주식수와 구분되지 않는 행으로 들어간다. 게다가 그 행은
                 # **오늘 날짜**라, 시총 조회(kr-quant `storage.market_cap_asof`)의
                 # backward as-of(`date <= 조회일 ORDER BY date DESC LIMIT 1`)가

@@ -53,8 +53,8 @@ def _pg_con():
     (" 15 ", 15),
     ("+0", 0),
     ("-0", 0),
-    ("3.5", 0),     # 정수 파싱 실패 → 0
-    ("1,000", 0),   # 콤마는 벗기지 않는다(키움 문자열엔 콤마가 없다)
+    ("  ", 0),      # 빈 값은 0
+    ("--26", -26),
 ])
 def test_to_int_edges(raw, want):
     assert to_int(raw) == want
@@ -64,11 +64,24 @@ def test_to_int_edges(raw, want):
     ("-0.5", -0.5),
     (" +12.25 ", 12.25),
     (None, 0.0),
-    ("x", 0.0),
-    ("1,000.5", 0.0),
+    ("", 0.0),
+    (" --0.5", -0.5),
 ])
 def test_to_float_edges(raw, want):
     assert to_float(raw) == want
+
+
+@pytest.mark.parametrize("parse", [to_int, to_float])
+@pytest.mark.parametrize("raw", ["abc", "-", "--", "---5", "N/A", "1,000"])   # 콤마는 벗기지 않는다(키움 문자열엔 없다)
+def test_unreadable_text_raises_instead_of_becoming_zero(parse, raw):
+    """0 은 "없음" 이지 "모름" 이 아니다(NULL ≠ 0) — 못 읽으면 종목 실패로 드러나야 한다."""
+    with pytest.raises(ValueError):
+        parse(raw)
+
+
+def test_to_int_does_not_truncate_a_decimal():
+    with pytest.raises(ValueError):
+        to_int("3.5")
 
 
 def test_to_float_or_none_strips_commas_and_keeps_zero_distinct_from_missing():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from kiwoom_client.base import KiwoomAPIError
 
 from collectors import flow_history as fh
@@ -37,7 +38,7 @@ def test_walk_back_stops_when_listing_start_reached():
 def test_build_program_records_parses_signed_and_skips_today():
     rows = [{"dt": "20161229", "cur_prc": "+1802000", "trde_qty": "150329", "prm_sell_amt": "70453",
              "prm_buy_amt": "86484", "prm_netprps_amt": "+16031", "prm_sell_qty": "39309", "prm_buy_qty": "48155",
-             "prm_netprps_qty": "-8846", "stex_tp": "KRX"},
+             "prm_netprps_qty": "--8846", "stex_tp": "KRX"},   # 키움은 이 TR 음수를 부호 둘로 준다
             {"dt": "20261013", "cur_prc": "1"}]
     assert fh.build_program_records("005930", rows, "20261013") == [
         ("005930", "20161229", 1802000, 150329, 70453, 86484, 16031, 39309, 48155, -8846, "KRX", "kiwoom_ka90013")]
@@ -91,3 +92,33 @@ def test_short_rerun_costs_no_call_when_history_already_reaches_the_bound():
     api = _ShortApi([])
     fh.collect(api, con, ["065450"], ["short"])
     assert api.windows == [] and checked_codes(con, fh.MARKERS["short"]) == {"065450"}
+
+
+def test_unreadable_number_fails_the_code_without_a_marker():
+    """못 읽는 값이 0 으로 적재되고 마커까지 찍히면 그 종목은 다시 받지 않는다 — 다음 종목은 계속 돈다."""
+    con = connect(":memory:")
+
+    class _Api:
+        def program_trading_by_stock_day(self, amt_qty_tp, stk_cd, date):
+            qty = "?" if stk_cd == "000001" else "--5"
+            return {"stk_daly_prm_trde_trnsn": [{"dt": "20160901", "cur_prc": "100", "prm_netprps_qty": qty}]}
+
+    api = _Api()
+    api.market = api
+    stats = fh.collect(api, con, ["000001", "000002"], ["program"])
+
+    assert con.execute("SELECT code, prm_net_qty FROM program_trading").fetchall() == [("000002", -5)]
+    assert (stats["codes"], stats["failed"]) == (1, 1)
+    assert checked_codes(con, fh.MARKERS["program"]) == {"000002"}
+
+
+def test_main_exits_nonzero_when_every_code_failed(monkeypatch):
+    class _Session:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(fh, "open_session", lambda args: (None, _Session()))
+    monkeypatch.setattr(fh, "collect", lambda *a, **k: {"codes": 0, "failed": 2, "short": 0, "credit": 0, "program": 0})
+    monkeypatch.setattr("sys.argv", ["flow_history", "--codes", "000001,000002", "--db", ":memory:"])
+    with pytest.raises(SystemExit, match="0행"):
+        fh.main()
