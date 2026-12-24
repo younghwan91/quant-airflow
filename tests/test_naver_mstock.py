@@ -92,6 +92,18 @@ def test_fetch_recent_research_pages_until_since_and_skips_known():
     assert 9 not in ids and 8 in ids and 7 in ids and 6 not in ids and 5 not in ids and len(ids) == 100
 
 
+def test_alphanumeric_codes_are_collected(tmp_path):
+    """2024년부터 새 상장은 ``0009K0`` 꼴이다 — ``isdigit()`` 로 거르면 리포트·수급에서 통째로 빠진다."""
+    out, _, _ = nm.fetch_recent_research(set(), "2026-10-01", get=lambda path: (
+        [_company(1, "2026-10-12", code="0009K0"), _company(2, "2026-10-12", code="02313A")]
+        if path.startswith("/research/company") else None), sleep=0)
+    assert [r[1] for r in out] == ["0009K0"]   # 글자로 끝나는 것은 옛 우선주 코드다
+
+    con = connect(tmp_path / "t.db")
+    con.executemany("INSERT INTO stocks (code, name) VALUES (?, ?)", [("005930", "a"), ("0009K0", "b")])
+    assert nm.universe(con) == ["0009K0", "005930"]
+
+
 def test_run_daily_raises_on_empty_list_and_upserts(tmp_path):
     import pytest
     con = connect(tmp_path / "t.db")

@@ -30,9 +30,18 @@ import csv
 import os
 from datetime import date
 
-from krx_fundamentals_client.scrapers.naver import NaverConsensusScraper
+import httpx
+from krx_fundamentals_client.scrapers.naver import NaverConsensusScraper, parse_consensus, parse_estimate
 
+from .naver_mstock import MAX_TRANSIENT_RATIO
 from .storage import universe_query
+
+#: 네이버에 그 종목 페이지가 없다는 답. 상폐 종목은 409 다 — 월요일 전종목 조회에서 매주 500건 안팎이고
+#: 전부 상폐 코드였다(2026-12-21 504건 중 503). 이 밖의 실패(429·5xx·시간 초과)는 "컨센서스 없음"이 아니다.
+NO_PAGE_STATUS = (404, 409)
+
+#: ``(code, target_mean, recomm_mean, base_date, fwd_eps, prev_eps, est_year)``
+Fetched = tuple[str, float | None, float | None, str | None, float | None, float | None, int | None]
 
 
 def _universe_query(args: argparse.Namespace) -> tuple[str, dict]:
@@ -66,9 +75,33 @@ def _universe_query(args: argparse.Namespace) -> tuple[str, dict]:
     return universe_query(all_codes=args.all_codes, top_n=args.top_n)
 
 
-async def _fetch_both(
-    scraper: NaverConsensusScraper, sem: asyncio.Semaphore, code: str,
-) -> tuple[str, float | None, float | None, str | None, float | None, float | None, int | None]:
+async def _get_json(scraper: NaverConsensusScraper, code: str, path: str) -> dict:
+    """종목 페이지 하나의 JSON. 페이지가 없으면(``NO_PAGE_STATUS``) 빈 dict.
+
+    라이브러리의 ``fetch_consensus``·``fetch_estimate`` 는 모든 예외를 삼키고 ``None`` 들을 돌려줘
+    "컨센서스 없음"과 "못 받음"이 같아진다 — 요청(``fetch``)과 파서만 빌려 쓴다.
+
+    Args:
+        scraper: 공유 ``NaverConsensusScraper``.
+        code: 종목코드.
+        path: ``integration`` 또는 ``finance/annual``.
+
+    Returns:
+        응답 JSON. 그 종목 페이지가 없으면 ``{}``.
+
+    Raises:
+        httpx.HTTPError: 재시도 끝에도 429·5xx·네트워크 오류일 때.
+    """
+    try:
+        resp = await scraper.fetch(f"{scraper.base_url}/stock/{code}/{path}")
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code in NO_PAGE_STATUS:
+            return {}
+        raise
+    return resp.json()
+
+
+async def _fetch_both(scraper: NaverConsensusScraper, sem: asyncio.Semaphore, code: str) -> Fetched | None:
     """Both endpoints for one code — the unit of work bounded by ``sem``.
 
     ``BaseScraper.fetch``가 요청마다 자체 throttle(0.3~1.0초 랜덤)을 이미
@@ -82,11 +115,15 @@ async def _fetch_both(
 
     Returns:
         ``(code, target_mean, recomm_mean, base_date, fwd_eps, prev_eps, est_year)`` —
-        값이 없으면 각 자리가 ``None``. 스크레이퍼 예외는 잡지 않고 그대로 올린다.
+        값이 없으면 각 자리가 ``None``. 둘 중 하나라도 못 받았으면 ``None`` — 반쪽 행을 만들지 않는다.
     """
     async with sem:
-        tm, rm, bd = await scraper.fetch_consensus(code)
-        fe, pe, ey = await scraper.fetch_estimate(code)
+        try:
+            tm, rm, bd = parse_consensus(await _get_json(scraper, code, "integration"))
+            fe, pe, ey = parse_estimate(await _get_json(scraper, code, "finance/annual"))
+        except Exception as e:  # noqa: BLE001 — 한 종목 실패로 나머지를 버리지 않는다, 호출부가 세어 판정한다
+            print(f"  ⚠️ {code} 조회 실패 — 적재하지 않는다: {type(e).__name__}", flush=True)
+            return None
         return code, tm, rm, bd, fe, pe, ey
 
 
@@ -99,11 +136,8 @@ async def _run(args: argparse.Namespace) -> int:
         args: :func:`main` 이 파싱한 인자(``db``·``db_table``·``out``·``workers`` 등).
 
     Returns:
-        :func:`_exit_code` 의 종료코드(0 정상, 1 조회했는데 0행).
+        :func:`_exit_code` 의 종료코드(0 정상, 1 조회했는데 0행이거나 실패가 문턱을 넘음).
 
-    Raises:
-        Exception: 종목별 조회 예외를 격리하지 않으므로 하나라도 터지면 그대로 올라간다
-            (스크레이퍼는 ``finally`` 에서 닫는다).
     """
     import pandas as pd
 
@@ -130,7 +164,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     f = open(args.out, "a", newline="", encoding="utf-8") if args.out else None
     w = csv.writer(f) if f else None
-    n = 0
+    n = failed = 0
     # DB 경로: future 완료마다 개별 upsert(~2,600회 라운드트립) 대신 _CHUNK_SIZE개
     # 완료마다 배치 upsert. 루프 종료 후 1회(메가배치)는 크래시 시 전체 진행분을
     # 잃으므로 청크 단위 중간 커밋으로 손실을 최대 1청크 분량으로 제한한다.
@@ -152,7 +186,11 @@ async def _run(args: argparse.Namespace) -> int:
     try:
         tasks = [asyncio.ensure_future(_fetch_both(scraper, sem, code)) for code in pending]
         for i, fut in enumerate(asyncio.as_completed(tasks), 1):
-            code, tm, rm, bd, fe, pe, ey = await fut
+            row = await fut
+            if row is None:
+                failed += 1
+                continue
+            code, tm, rm, bd, fe, pe, ey = row
             if tm is None and rm is None and fe is None:
                 continue
 
@@ -185,12 +223,12 @@ async def _run(args: argparse.Namespace) -> int:
         f.close()
     if args.db_table:
         con.close()
-    print(f"DONE date={today} rows={n}", flush=True)
-    return _exit_code(pending=len(pending), written=n, already_today=len(done))
+    print(f"DONE date={today} rows={n} failed={failed}", flush=True)
+    return _exit_code(pending=len(pending), written=n, already_today=len(done), failed=failed)
 
 
-def _exit_code(*, pending: int, written: int, already_today: int) -> int:
-    """조회했는데 오늘 행이 하나도 없으면 1 (감사 H-03, CLAUDE.md §5).
+def _exit_code(*, pending: int, written: int, already_today: int, failed: int = 0) -> int:
+    """조회했는데 오늘 행이 하나도 없거나 못 받은 종목이 문턱을 넘으면 1 (감사 H-03, CLAUDE.md §5).
 
     화~금 유니버스는 최근 90일 안에 컨센서스가 있던 ~650종목이라(실측 하루 649~660행) 0행은
     원천 장애다. 0행이 이어지면 다음 실행의 90일 유니버스가 줄어 스스로 굳는다.
@@ -203,10 +241,14 @@ def _exit_code(*, pending: int, written: int, already_today: int) -> int:
         pending: 이번 실행에서 조회한 종목 수.
         written: 이번 실행에서 적재한 행 수.
         already_today: 실행 전에 이미 오늘 날짜로 있던 종목 수.
+        failed: 이번 실행에서 못 받은 종목 수(페이지가 없는 종목은 빼고). 재시도는 이 종목들을 다시 받는다.
 
     Returns:
-        조회했는데 0행이고 오늘 행도 없으면 1, 아니면 0.
+        조회했는데 0행이고 오늘 행도 없거나 실패 비율이 ``MAX_TRANSIENT_RATIO`` 를 넘으면 1, 아니면 0.
     """
+    if pending and failed / pending > MAX_TRANSIENT_RATIO:
+        print(f"❌ {pending}종목 중 {failed}종목을 못 받았다 — 레이트 리밋·원천 장애 의심", flush=True)
+        return 1
     if pending and written == 0 and already_today == 0:
         print(f"❌ {pending}종목 조회했는데 0행 — 원천 장애(CLAUDE.md §5)", flush=True)
         return 1
@@ -217,7 +259,7 @@ def main() -> int:
     """네이버 컨센서스 수집 CLI 진입점.
 
     Returns:
-        :func:`_run` 의 종료코드(0 정상, 1 조회했는데 0행).
+        :func:`_run` 의 종료코드(0 정상, 1 조회했는데 0행이거나 실패가 문턱을 넘음).
 
     Raises:
         SystemExit: ``--db-table`` 도 ``--out`` 도 없을 때(``ap.error``).
