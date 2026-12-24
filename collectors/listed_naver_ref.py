@@ -21,7 +21,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .naver_delisted_bars import fetch_sise, parse_sise
+from .naver_delisted_bars import fetch_sise, is_sise_body, parse_sise
+from .naver_mstock import check_transient
 from .storage import CHECKED_LISTED_NAVER, DAILY_BAR_COLUMNS, _upsert, checked_codes, connect, default_db_path, fetchall, mark_checked
 
 START, END = "20071101", "20160930"   # daily_bars(키움 수정주가) 가 2016-09-05 부터 — 겹치게 받는다
@@ -56,7 +57,7 @@ def target_codes(con: Any) -> list[str]:
 def collect(con: Any, codes: list[str], *, fetch: Callable[..., str] = fetch_sise, sleep: float = 0.15) -> dict[str, int]:
     """종목마다 네이버 수정주가를 받아 적재하고 받은 코드를 ``backfill_markers`` 에 남긴다.
 
-    빈 응답(네트워크 실패)은 표시하지 않아 다음 실행에 다시 받는다. 200종목마다 진행 줄을 찍는다.
+    빈 응답(네트워크 실패)·siseJson 모양이 아닌 응답(차단 페이지)은 표시하지 않아 다음 실행에 다시 받는다. 200종목마다 진행 줄을 찍는다.
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -73,8 +74,8 @@ def collect(con: Any, codes: list[str], *, fetch: Callable[..., str] = fetch_sis
     t0 = time.time()
     for i, code in enumerate(codes, 1):
         body = fetch(code, start=START, end=END)
-        if not body:
-            stats["failed"] += 1                     # 네트워크 실패 — 표시하지 않아 다음에 다시 받는다
+        if not is_sise_body(body):
+            stats["failed"] += 1                     # 실패·차단 페이지 — 표시하지 않아 다음에 다시 받는다
         else:
             rows = to_records(body, code)
             stats["with_data" if rows else "empty"] += 1
@@ -95,7 +96,8 @@ def main() -> int:
         종료 코드 0.
 
     Raises:
-        SystemExit: 대상이 있는데 0행·자료 0종목일 때(빈 응답을 성공으로 넘기지 않는다).
+        SystemExit: 대상이 있는데 0행·자료 0종목일 때(빈 응답을 성공으로 넘기지 않는다), 또는 못 받은
+            종목 비율이 문턱을 넘을 때(``check_transient``).
     """
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--db", default=None)
@@ -112,6 +114,7 @@ def main() -> int:
     print(f"✅ 완료: {stats}")
     if stats["codes"] and stats["rows"] == 0 and stats["with_data"] == 0:
         raise SystemExit("0행 — 빈 응답을 성공으로 넘기지 않는다(siseJson 이 바뀌었는지 확인)")
+    check_transient(stats["failed"], stats["codes"])
     return 0
 
 

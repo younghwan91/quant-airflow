@@ -36,11 +36,10 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from .naver_mstock import check_transient
+from .naver_mstock import check_transient, is_stock_code
 from .storage import (
     CHECKED_NAVER_BARS,
     DAILY_BAR_COLUMNS,
-    _is_pg,
     _upsert,
     connect,
     default_db_path,
@@ -168,7 +167,7 @@ def fetch_sise(code: str, start: str = HISTORY_START, end: str | None = None,
 def _delisted_codes(con: Any, *, refetch: bool = False) -> list[str]:
     """백필 대상 코드.
 
-    6자리 숫자 코드이면서 유가증권/코스닥인 것만 — 폐지 목록에는 채권·ELW 등
+    주식 코드(``is_stock_code``)이면서 유가증권/코스닥인 것만 — 폐지 목록에는 채권·ELW 등
     비표준 코드가 섞여 있고(약 1,800건), 코넥스는 우리 유니버스가 아니다.
 
     **이미 받은 종목은 뺀다.** 이 수집기는 주간 DAG 로 매주 도는데, 삽입이
@@ -191,11 +190,7 @@ def _delisted_codes(con: Any, *, refetch: bool = False) -> list[str]:
         코드 오름차순 종목코드 리스트.
     """
     start_date = f"{HISTORY_START[:4]}-{HISTORY_START[4:6]}-{HISTORY_START[6:]}"
-    # 6자리 숫자 판정은 백엔드마다 다르다 — pg 는 POSIX 정규식, sqlite 는 GLOB.
-    six_digit = ("code ~ '^[0-9]{6}$'" if _is_pg(con)
-                 else "length(code) = 6 AND code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'")
     where = [
-        six_digit,
         "market IN ('유가증권', '코스닥')",
         f"(last_trade_date IS NULL OR last_trade_date >= '{start_date}')",
     ]
@@ -204,7 +199,7 @@ def _delisted_codes(con: Any, *, refetch: bool = False) -> list[str]:
         where.append(f"NOT EXISTS (SELECT 1 FROM backfill_markers m "
                     f"WHERE m.code = delisted_stocks.code AND m.source = '{CHECKED_NAVER_BARS}')")
     sql = f"SELECT code FROM delisted_stocks WHERE {' AND '.join(where)} ORDER BY code"  # noqa: S608 — 조건은 전부 모듈 상수
-    return [r[0] for r in fetchall(con, sql)]
+    return [r[0] for r in fetchall(con, sql) if is_stock_code(r[0])]
 
 
 def _mark_checked(con: Any, codes: list[str], today: str) -> None:
