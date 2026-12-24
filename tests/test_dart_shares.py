@@ -182,6 +182,29 @@ def test_run_fails_when_dart_never_answers(tmp_path, monkeypatch, capsys):
     assert "no_value" in capsys.readouterr().err
 
 
+def test_run_stays_green_when_dart_answers_without_a_share_row(tmp_path, monkeypatch):
+    """남은 대상이 '답은 000 인데 보통주 줄이 없는' 종목뿐이면 장애와 똑같이 None·status 없음이다 — 삼성전자로 가른다."""
+    path = tmp_path / "t.db"
+    con = connect(path)
+    _bars(con, ("A", "2020-06-03", "naver"))
+    con.close()
+    asked = []
+
+    async def fetch(self, ticker, year, on_status=None):
+        asked.append(ticker)
+        return _shares(ticker, year) if ticker == "005930" else None
+
+    monkeypatch.setattr(DartScraper, "fetch_shares_outstanding", fetch)
+    monkeypatch.setenv("DART_API_KEY", "k")
+    args = argparse.Namespace(key_env="DART_API_KEY", db=str(path), listed=False, from_year=None, to_year=None,
+                              refetch=False, ledger=None, limit=0, dry_run=False, sleep=0)
+    assert _run(ds._run(args)) == 0
+    assert asked == ["A", "005930"]
+    con = connect(path)
+    assert con.execute("SELECT count(*) FROM shares_outstanding_history").fetchone()[0] == 0, "확인용 조회는 적재하지 않는다"
+    con.close()
+
+
 def _bars(con, *rows):
     con.executemany(
         "INSERT INTO daily_bars(code,date,open,high,low,close,volume,trade_value,source)"
