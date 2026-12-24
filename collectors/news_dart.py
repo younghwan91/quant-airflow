@@ -2,7 +2,7 @@
 
 krx-news-client(pip, https://github.com/younghwan91/krx-news-client)의
 ``DartScraper.scrape_disclosures()``가 DART Open API(``list.json``)를 직접 불러
-전일~당일 공시를 정규화된 ``Disclosure``로 돌려준다. 이 콜렉터는 그 결과를
+최근 ``LOOKBACK_DAYS`` 일 공시를 정규화된 ``Disclosure``로 돌려준다. 이 콜렉터는 그 결과를
 ``disclosures``에 ``id`` 자연키로 upsert한다(migrations/011 참고). ``ticker``가
 DART API의 ``stock_code``를 그대로 쓰므로 news_toss.py와 달리 별도 정규화
 테이블이 없다 — 공시 1건은 발행사 1곳이다.
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import date, datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -34,6 +34,12 @@ from krx_news_client.models.schemas import Disclosure
 
 from .dart_earnings import collect_keys
 from .storage import connect, upsert_disclosures
+
+#: 다시 훑는 일수. 라이브러리 기본 창은 전일~당일인데 DAG 는 평일에만 돈다 — 월요일 창이 일·월이라 **금요일 16:05
+#: 뒤 공시가 한 건도 안 들어왔다**(2026-09-08~12-23 정기보고서 금요일 1,012건 중 390건 누락, 다른 요일은 2건).
+#: 7일이면 긴 연휴·며칠 장애도 다음 실행이 메우고, 창 안에 영업일이 반드시 있어 0건을 실패로 볼 수 있다.
+#: 비용은 작다 — 2일 창 1,600건이 5초였다(2026-12-16).
+LOOKBACK_DAYS = 7
 
 
 def _disclosure_record(d: Disclosure) -> tuple:
@@ -59,7 +65,7 @@ def _disclosure_record(d: Disclosure) -> tuple:
     )
 
 
-async def _scrape_with_rotation(keys: list[str]) -> list[Disclosure]:
+async def _scrape_with_rotation(keys: list[str], bgn_de: str) -> list[Disclosure]:
     """``DartScraper(key).scrape_disclosures()``를 부르고, 일한도(020)면 다음 키로.
 
     ``dart_earnings._load_corp_map_with_rotation``·``_fetch_with_rotation``과 같은
@@ -69,6 +75,7 @@ async def _scrape_with_rotation(keys: list[str]) -> list[Disclosure]:
 
     Args:
         keys: 시도할 DART API 키들(``collect_keys()`` 순서).
+        bgn_de: 접수일 창의 시작 ``YYYYMMDD``(끝은 라이브러리 기본값 = 오늘 KST).
 
     Returns:
         첫 성공한 키로 받은 공시 리스트.
@@ -80,7 +87,7 @@ async def _scrape_with_rotation(keys: list[str]) -> list[Disclosure]:
     for key in keys:
         scraper = DartScraper(api_key=key)
         try:
-            return await scraper.scrape_disclosures()
+            return await scraper.scrape_disclosures(bgn_de=bgn_de)
         except DartQuotaExceededError as e:
             last_exc = e
             continue
@@ -99,41 +106,27 @@ async def collect(con: Any) -> dict[str, int]:
         ``fetched``(받은 건수)·``disclosures``(upsert 행 수).
 
     Raises:
-        RuntimeError: DART 키가 하나도 없을 때 — 0건 성공으로 넘기지 않는다(감사 M-04, CLAUDE.md §5).
+        RuntimeError: DART 키가 하나도 없거나 창 전체가 0건일 때 — 0건 성공으로 넘기지 않는다(감사 M-04,
+            CLAUDE.md §5). 라이브러리는 한도 초과 밖의 API 오류를 로그만 찍고 빈 목록으로 돌려준다.
         DartQuotaExceededError: 모든 키가 일한도일 때.
     """
     keys = collect_keys()
     if not keys:
         raise RuntimeError("DART_API_KEY 없음 — 공시를 받지 못했다(0건 성공으로 넘기지 않는다)")
 
-    disclosures = await _scrape_with_rotation(keys)
+    bgn_de = (datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(days=LOOKBACK_DAYS)).strftime("%Y%m%d")
+    disclosures = await _scrape_with_rotation(keys, bgn_de)
+    if not disclosures:
+        raise RuntimeError(f"{bgn_de} 이후 DART 공시 0건 — 원천·라이브러리 장애(빈 응답을 성공으로 넘기지 않는다)")
     rows = upsert_disclosures(con, [_disclosure_record(d) for d in disclosures])
     return {"fetched": len(disclosures), "disclosures": rows}
-
-
-def warn_if_weekday_empty(stats: dict[str, int], today: date) -> bool:
-    """평일인데 공시 0건이면 경고 줄만 찍는다 — 공휴일이 있어 실패로 올리지는 않는다(감사 M-04).
-
-    창이 전일~당일이라 평일 0건은 드물다. 연휴가 아닌데 이 줄이 이어지면 원천·라이브러리를 본다.
-
-    Args:
-        stats: ``collect`` 결과.
-        today: 판정 날짜(테스트 주입용).
-
-    Returns:
-        경고를 찍었으면 ``True``.
-    """
-    if stats["fetched"] == 0 and today.weekday() < 5:
-        print(f"⚠️ 평일({today.isoformat()})인데 DART 공시 0건 — 공휴일이 아니면 원천 장애 의심", flush=True)
-        return True
-    return False
 
 
 def main() -> int:
     """CLI 진입점 — DART 공시를 한 번 수집한다.
 
     Returns:
-        프로세스 종료 코드(성공 시 0 — 평일 0건도 경고만 찍고 0).
+        프로세스 종료 코드(성공 시 0). 0건은 ``collect`` 가 예외로 끝낸다.
     """
     parser = argparse.ArgumentParser(description="DART 공시 TimescaleDB 수집기")
     parser.add_argument("--db", default=None, help="DSN (postgresql://... 또는 sqlite 경로)")
@@ -143,7 +136,6 @@ def main() -> int:
     stats = asyncio.run(collect(con))
     con.close()
     print(f"✅ DART 공시: fetched={stats['fetched']} disclosures={stats['disclosures']}")
-    warn_if_weekday_empty(stats, datetime.now(ZoneInfo("Asia/Seoul")).date())  # 컨테이너 시계는 UTC(감사 C-01)
     return 0
 
 

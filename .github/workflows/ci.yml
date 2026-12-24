@@ -83,10 +83,13 @@ jobs:
         run: |
           python - <<'PY'
           import re, subprocess, sys
-          # 32자 hex(벤더 키 형태) / api_key=<값> / DSN 비밀번호
+          # hex 키(32자 벤더, 40자 DART) / <이름>=<값> / DSN 비밀번호. 이름 앞에 `\b` 를 두지 않는다 —
+          # `_` 뒤는 단어 경계가 아니라서 `DART_API_KEY=`·`ANTHROPIC_API_KEY=` 가 통째로 안 걸렸다(2026-12-24 실측:
+          # .env 의 키 11개 중 2개만 잡았다). 40자 hex 는 git 커밋 SHA 도 맞으므로 `.git@<sha>` 핀은 뺀다.
           PATTERNS = [
-              (re.compile(r"\b[0-9a-f]{32}\b"), "32자 hex — API 키 형태"),
-              (re.compile(r"(?i)\bapi_?key\s*[=:]\s*['\"]?[A-Za-z0-9_\-]{16,}"), "api_key 리터럴"),
+              (re.compile(r"(?<!\.git@)\b(?:[0-9a-f]{32}|[0-9a-f]{40})\b"), "32·40자 hex — API 키 형태"),
+              (re.compile(r"(?i)(?:api_?key|app_?key|app_?secret|secret_?key|fernet_?key|password|webhook_url)(?:_\d)?"
+                          r"['\"]?\s*[=:]\s*['\"]?[A-Za-z0-9_\-+/=:.]{16,}"), "키·비밀번호 리터럴"),
               (re.compile(r"[a-z][a-z0-9+.-]*://[^:/@\s]+:[^@/\s]{6,}@"), "DSN 비밀번호"),
           ]
           files = subprocess.run(

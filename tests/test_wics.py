@@ -7,9 +7,16 @@ import datetime as dt
 import pytest
 
 from collectors.storage import connect, upsert_daily_bars
+from collectors import wics
 from collectors.wics import Fetcher, collect, snapshot, week_starts
 
 D = dt.date
+
+
+@pytest.fixture(autouse=True)
+def _one_sector(monkeypatch):
+    """가짜 응답은 G45 만 채운다 — 섹터 하나라도 비면 거절하므로 대상 섹터도 G45 로 줄인다."""
+    monkeypatch.setattr(wics, "SECTORS", ("G45",))
 
 
 def test_week_starts_picks_first_trading_day_of_each_iso_week():
@@ -72,6 +79,14 @@ def test_snapshot_counts_members_with_neither_grouping():
 def test_snapshot_rejects_empty_trading_day():
     with pytest.raises(RuntimeError, match="비었다"):
         snapshot(_fetcher(_FakeWise({})), D(2019, 1, 2))
+
+
+def test_snapshot_rejects_one_empty_sector(monkeypatch):
+    """적재하면 그 날짜는 다시 받지 않는다 — 섹터 하나가 빠진 스냅샷이 영영 남는다."""
+    monkeypatch.setattr(wics, "SECTORS", ("G45", "G50"))
+    fake = _FakeWise({"G45": [_m("005930", "G45", "WICS IT")]})
+    with pytest.raises(RuntimeError, match="G50"):
+        snapshot(_fetcher(fake), D(2019, 1, 2))
 
 
 def test_collect_skips_dates_already_written(tmp_path):

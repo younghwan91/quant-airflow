@@ -329,6 +329,9 @@ class Board:
 
         Returns:
             글번호 오름차순 ``(글번호, 제목, 게시일)`` 리스트.
+
+        Raises:
+            RuntimeError: 글이 하나도 안 잡힐 때 — 2015년부터 묻는 목록이라 비는 건 마크업 변경이다.
         """
         end = end or dt.date.today().strftime("%Y%m%d")
         found: dict[int, tuple[int, str, dt.date]] = {}
@@ -343,6 +346,8 @@ class Board:
                 break
             for p in new:
                 found[p[0]] = p
+        if not found:
+            raise RuntimeError(f"지수운영공지 목록이 {start}~{end} 에 0건 — 게시판 마크업이 바뀌었나(CLAUDE.md §5)")
         return sorted(found.values())
 
     def body(self, seq: int) -> str:
@@ -390,8 +395,40 @@ class Board:
         return self._call("POST", FILE_SERVER, data={"code": code}).content
 
 
+def load_periodic(board: Board, seq: int, body: str,
+                  files: list[tuple[str, str]]) -> tuple[dt.date, dict[str, list], dict[str, list]]:
+    """정기변경 본 공지 하나의 엑셀을 받아 파싱한다(DB 는 안 건드린다).
+
+    Args:
+        board: 게시판 클라이언트.
+        seq: 글번호.
+        body: 공지 본문.
+        files: ``board.files(seq)`` 결과.
+
+    Returns:
+        ``(시행일, 지수 → 변경, 지수 → 명단)``.
+
+    Raises:
+        RuntimeError: xlsx 첨부가 없거나 구성종목 시트를 못 읽었을 때.
+        ValueError: 시행일을 못 뽑았거나 엑셀 파싱 검사에 걸렸을 때.
+        zipfile.BadZipFile: 첨부가 xlsx(zip) 가 아닐 때.
+    """
+    xlsx = [f for f in files if f[1].lower().endswith(".xlsx")]
+    if not xlsx:
+        raise RuntimeError(f"xlsx 첨부가 없다: {files}")
+    eff = effective_date(body)
+    changes, members = parse_workbook(read_xlsx(board.download(seq, xlsx[0][0])))
+    if not members:
+        raise RuntimeError("구성종목 시트를 못 읽었다")
+    return eff, changes, members
+
+
 def collect(con: Any, board: Board, *, now: Callable[[], dt.datetime] | None = None) -> dict[str, int]:
     """새 공지를 ``index_notices`` 에 넣고, 명단을 아직 안 넣은 정기변경 본 공지의 엑셀을 적재한다.
+
+    엑셀을 못 읽은 공지는 건너뛰고 **끝까지 간 뒤** 예외를 올린다. 오름차순으로 돌고 명단이 없는 공지를 매번
+    다시 받으므로, 그 자리에서 죽으면 형식이 다른 공지 하나가 뒤의 모든 공지(다음 정기변경 포함)를 코드를 고칠
+    때까지 막는다. 못 읽은 공지는 명단이 없어 다음 실행이 다시 시도하고, 그때까지 태스크는 계속 빨갛다.
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -402,13 +439,13 @@ def collect(con: Any, board: Board, *, now: Callable[[], dt.datetime] | None = N
         ``posts``·``new_notices``·``periodic``·``changes``·``members`` 건수 dict.
 
     Raises:
-        RuntimeError: 정기변경 공지에 xlsx 첨부가 없거나 구성종목 시트를 못 읽었을 때.
-        ValueError: 시행일을 못 뽑았거나 엑셀 파싱 검사에 걸렸을 때.
+        RuntimeError: 읽지 못한 정기변경 공지가 있을 때(나머지는 적재한 뒤).
     """
     now = now or (lambda: dt.datetime.now(dt.UTC))
     have = {int(r[0]) for r in fetchall(con, "SELECT bbs_seq FROM index_notices", ())}
     loaded = {int(r[0]) for r in fetchall(con, "SELECT DISTINCT bbs_seq FROM index_constituents", ())}
     stats = {"posts": 0, "new_notices": 0, "periodic": 0, "changes": 0, "members": 0}
+    unreadable: list[str] = []
     for seq, title, posted in board.posts():
         stats["posts"] += 1
         periodic = is_periodic_main(title)
@@ -422,13 +459,12 @@ def collect(con: Any, board: Board, *, now: Callable[[], dt.datetime] | None = N
                     (seq, posted.isoformat(), title, body, "\n".join(n for _, n in files), now().isoformat()))
             stats["new_notices"] += 1
         if periodic and seq not in loaded:
-            xlsx = [f for f in files if f[1].lower().endswith(".xlsx")]
-            if not xlsx:
-                raise RuntimeError(f"정기변경 공지 {seq} 에 xlsx 첨부가 없다: {files}")
-            eff = effective_date(body)
-            changes, members = parse_workbook(read_xlsx(board.download(seq, xlsx[0][0])))
-            if not members:
-                raise RuntimeError(f"정기변경 공지 {seq}: 구성종목 시트를 못 읽었다")
+            try:
+                eff, changes, members = load_periodic(board, seq, body, files)
+            except Exception as e:  # noqa: BLE001 — 공지 하나가 뒤의 공지를 막지 않게(docstring), 끝에서 올린다
+                unreadable.append(f"#{seq}({posted}) {type(e).__name__}: {e}")
+                print(f"⚠️ 정기변경 공지 {unreadable[-1]}", flush=True)
+                continue
             # 명단을 맨 나중에 — 재실행은 "명단이 있나" 로 이 공지를 끝냈는지 본다(변경은 DO NOTHING 이라 다시 넣어도 된다).
             change_rows = [(idx, eff.isoformat(), action, code, isin, name, posted.isoformat(), seq)
                            for idx, rows in changes.items() for action, code, isin, name in rows]
@@ -442,6 +478,9 @@ def collect(con: Any, board: Board, *, now: Callable[[], dt.datetime] | None = N
             print(f"{posted} #{seq} → 시행 {eff}: " + ", ".join(
                 f"{k} +{sum(a == 'add' for a, *_ in v)}/-{sum(a == 'drop' for a, *_ in v)}" for k, v in changes.items()),
                 flush=True)
+    if unreadable:
+        raise RuntimeError(f"정기변경 공지 {len(unreadable)}건을 못 읽었다(나머지는 적재함 {stats}): "
+                           + "; ".join(unreadable))
     return stats
 
 

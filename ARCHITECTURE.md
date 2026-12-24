@@ -36,9 +36,8 @@ TimescaleDB → 읽는 레포)와 시간표·호출 관계·외부 의존을 한
 - 소스 호출·파싱은 클라이언트 라이브러리에 두고 `collectors/` 는 조립·적재만 한다(`CLAUDE.md` §3). 다만 네이버·KRX·
   wiseindex 처럼 전용 라이브러리가 없는 원천은 수집기가 직접 HTTP 를 부른다(`dags/weekly_delisted_stocks.py`·
   `dags/weekly_wics.py`·`dags/daily_index_notices.py` docstring).
-- 라이브러리 버전은 이미지에 구워진다 — `kiwoom-client>=0.4.0`, `krx-news-client` 는 커밋 SHA 핀,
-  `krx-fundamentals-client` 는 `@main`, `krx-quant-core==0.6.2`(swing-it `price_adjust` 용), `anthropic>=1.4.0`
-  (`docker/requirements.txt`). 라이브러리 변경은 이미지 재빌드 전엔 들어오지 않는다(`CLAUDE.md` §3).
+- 라이브러리 버전은 이미지에 구워진다 — 정본은 `docker/requirements.txt`(`kiwoom-client`·`krx-quant-core` 는 버전 핀,
+  `krx-news-client`·`krx-fundamentals-client` 는 커밋 SHA 핀). 라이브러리 변경은 이미지 재빌드 전엔 들어오지 않는다(`CLAUDE.md` §3).
 - 쓰기 경로는 이 레포 하나다. 예외는 같은 DB 에 다른 레포가 DDL 을 갖고 쓰는 테이블 — `ticks`·`minute_bars`·
   `quotes`·`quote_events`·`vi_events`·`theme_*`(scalp-it), `kqc_runs`(krx-quant-core)(`CLAUDE.md` §2).
 - `daily_bars_adjusted` 는 이 레포 코드가 아니라 swing-it 작업 트리의 `swing_it.price_adjust` 가 만든다
@@ -81,7 +80,7 @@ Variables 는 `airflow-init` 이 기동 때 `.env` 값으로 `airflow variables 
 
 swing-it 코드를 부르는 태스크 셋은 `cwd="/opt/swing-it"`, `PYTHONPATH=/opt/swing-it/src` 로
 `python -m swing_it.price_adjust --rebuild-db` 를 돌린다(`daily_price_adjust`·`weekly_price_adjust`·`daily_finalize.rebuild_adjusted`).
-`collectors.data_checks` 는 DSN 을 명령줄이 아니라 `KR_QUANT_DB` 환경변수로 받는다(`dags/daily_finalize.py`).
+이 명령과 `collectors.data_checks` 는 DSN 을 명령줄이 아니라 `KR_QUANT_DB` 환경변수로 받는다(`dags/_common.py`·`dags/daily_finalize.py`).
 
 ## 3. DAG 시간표 (KST)
 
@@ -89,9 +88,9 @@ swing-it 코드를 부르는 태스크 셋은 `cwd="/opt/swing-it"`, `PYTHONPATH
 (`docs/operations.md`). 모두 `catchup=False`·`max_active_runs=1`. `airflow-init` 이 기동마다 `dags/*.py` 를 전부
 unpause 하므로 끄는 상태는 `schedule=None` 으로 코드에 둔다(`CLAUDE.md` §4, `docker-compose.airflow.yml`).
 
-주의 — 스케줄은 KST 지만 **컨테이너 시계는 UTC** 다(`TZ` 미설정). 수집기 안의 `datetime.now()`·`date.today()` 는 UTC 날짜를
-돌려주므로 09:00 KST 전에 도는 태스크는 전날 날짜를 본다. `premarket_news_judgment`(08:45)의 `knowledge_date` 가 이 때문에
-하루 이르다 — [`AUDIT_MASTER.md`](AUDIT_MASTER.md) C-01.
+컨테이너 시계도 KST 다(`docker-compose.airflow.yml` 의 `TZ: Asia/Seoul`, 2026-12-07 부터) — 수집기의 `datetime.now()`·
+`date.today()` 는 KST 날짜를 준다. **DB 세션은 UTC** 라 SQL 의 `current_date` 와 시간대 없는 날짜 ↔ `timestamptz` 비교는
+UTC 기준이다. 경계 시각에는 `+09:00` 을 붙이고, KST 벽시계를 담은 `timestamp` 열(`ticks.ts` 등)에는 붙이지 않는다.
 
 ### 3.1 하루 흐름
 
@@ -270,7 +269,7 @@ DB 서비스가 없어 `airflow-init` 이 `pg_isready` 로 기다린다. 사본�
 | `ANTHROPIC_API_KEY` | `airflow-init` → `claude_env()` | 기사·공시 LLM 판정 |
 | `SHARADAR_API_KEY` | `airflow-init` → `sharadar_env()` | 미국(중단) |
 | `TIMESCALE_HOST`·`TIMESCALE_PORT`·`TIMESCALE_DB`·`TIMESCALE_USER`·`TIMESCALE_PASSWORD` | 컨테이너 env → `timescale_dsn()`; 백업·헬스체크 스크립트 | 운영 DB 접속. `TIMESCALE_HOST` 는 `.env.example` 에 없어 직접 넣고, 포트는 5433(`docs/guide.md`) |
-| `KR_QUANT_DB` | `collectors.data_checks`(DAG 가 주입), 다른 레포·수동 마이그레이션 | DSN 한 줄 |
+| `KR_QUANT_DB` | `collectors.data_checks`·`swing_it.price_adjust`(DAG 가 주입), 다른 레포·수동 마이그레이션 | DSN 한 줄 |
 | `KR_QUANT_SQLITE_PATH` | 컨테이너 env | sqlite 기본 경로 |
 | `AIRFLOW__CORE__FERNET_KEY`·`AIRFLOW__WEBSERVER__SECRET_KEY` | Airflow | Variables 암호화·세션 |
 | `AIRFLOW_ADMIN_USER`·`AIRFLOW_ADMIN_PASSWORD` | `airflow-init` | 웹 UI 관리자 |

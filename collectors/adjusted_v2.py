@@ -11,6 +11,7 @@ KRX 애프터마켓(16:00~20:00, 2026-09-14~) 20:00 마지막가다(종목-일 8
   날은 키움 수정주가(daily_bars) ÷ 원주가 비율의 계단으로 채운다(``infer_events``). daily_bars 가 없는 2016-09
   이전은 같은 값을 주는 네이버 수정주가(``daily_bars_listed_naver``, 037)를 기준으로 쓴다.
 - **2026-09-14~ OHLCV = 분봉 09:00~15:32.** 종가는 15:32 까지 마지막 봉(동시호가 체결이 15:30~15:32 봉에 찍힌다).
+  마감 지연일(수능 2026-11-19, 10:00~16:30)은 16:32 까지다(``delayed_close_days``).
   09-14 이전 한 달로 검증: 마지막 봉 종가 = 일봉 종가 99.7%, 시가 99.0%, 고저 99.2%, 거래량 중앙 비율 0.9994.
   분봉 시가가 원주가 시가와 0.5% 넘게 다르면(분봉이 수집 뒤 소급 조정된 경우) 쓰지 않는다 → ``close_src``
   'minute_basis_mismatch', 분봉이 아예 없으면 'no_krx_source' — 둘 다 OHLCV 를 NULL 로 둔다(틀린 값보다 없는 값).
@@ -33,9 +34,10 @@ from __future__ import annotations
 import argparse
 import math
 import time
-from datetime import date
+from datetime import date, time as dtime
 from typing import Any
 
+from .data_checks import day_profile
 from .storage import _is_pg, _upsert, connect, default_db_path, fetchall, fetchone
 
 TABLE = "daily_bars_adj_v2"
@@ -47,15 +49,42 @@ COLUMNS = [
     "raw_close", "factor", "close_src", "source",
 ]
 
-# 분봉 → KRX 정규장 일봉. 시가 = 첫 봉, 종가 = 15:32 까지 마지막 봉, 거래대금은 원 단위 합.
+# 날짜별 분봉 시각 → 봉 수. 마감 지연일 판정(``delayed_close_days``)용.
+BAR_COUNTS_SQL = """
+SELECT ts::date, ts::time, count(*)
+  FROM minute_bars
+ WHERE ts >= %s AND ts::time BETWEEN '09:00' AND '15:32'
+ GROUP BY 1, 2
+"""
+
+# 분봉 → KRX 정규장 일봉. 시가 = 첫 봉, 종가 = 15:32(마감 지연일은 16:32)까지 마지막 봉, 거래대금은 원 단위 합.
 MINUTE_DAILY_SQL = """
 SELECT code, ts::date,
        (array_agg(open ORDER BY ts))[1], max(high), min(low), (array_agg(close ORDER BY ts DESC))[1],
        sum(volume)::bigint, sum(trade_value)::float8
   FROM minute_bars
- WHERE ts >= %s AND ts::time BETWEEN '09:00' AND '15:32'
+ WHERE ts >= %s
+   AND ts::time BETWEEN '09:00' AND CASE WHEN ts::date = ANY(%s::date[]) THEN time '16:32' ELSE time '15:32' END
  GROUP BY 1, 2
 """
+
+
+def delayed_close_days(counts: list[tuple[date, dtime, int]]) -> list[date]:
+    """마감이 1시간 늦은 날(수능) — 판정은 ``data_checks.day_profile``(15:21~15:29 연속매매 봉)과 같다.
+
+    15:32 로 자르면 장중가가 종가가 된다: 2026-11-19 는 2,397종목 중 2,152종목이 16:30 종가와 다르고(평균 0.87%,
+    최대 12.3%) 고가·저가·거래량도 잘린다. 신년 개장일(개장만 지연)은 마감이 그대로라 들지 않는다.
+
+    Args:
+        counts: ``BAR_COUNTS_SQL`` 결과 ``(날짜, 시각, 봉 수)``.
+
+    Returns:
+        마감 지연일 오름차순 리스트.
+    """
+    by_day: dict[date, dict[dtime, int]] = {}
+    for d, t, n in counts:
+        by_day.setdefault(d, {})[t] = n
+    return sorted(d for d, bars in by_day.items() if day_profile(bars)[1])
 
 
 def adjust(rows: list[tuple], events: dict[date, float]) -> list[tuple]:
@@ -244,7 +273,8 @@ def collect(con: Any, codes: list[str] | None = None, table: str = TABLE) -> dic
     start = fetchone(con, "SELECT min(date) FROM daily_bars_raw", ())[0]
     if start is None:
         raise SystemExit("daily_bars_raw 가 비었다")
-    minutes = {(r[0], r[1]): tuple(r[2:]) for r in fetchall(con, MINUTE_DAILY_SQL, (KRX_ONLY_FROM,))}
+    delayed = delayed_close_days(fetchall(con, BAR_COUNTS_SQL, (KRX_ONLY_FROM,)))
+    minutes = {(r[0], r[1]): tuple(r[2:]) for r in fetchall(con, MINUTE_DAILY_SQL, (KRX_ONLY_FROM, delayed))}
     if not minutes:
         raise SystemExit(f"{KRX_ONLY_FROM} 이후 분봉이 없다 — 종가를 만들 수 없다")
     listed = [r[0] for r in fetchall(con, "SELECT DISTINCT code FROM daily_bars_raw ORDER BY 1")]

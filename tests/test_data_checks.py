@@ -482,11 +482,11 @@ def test_adjusted_strict_default_is_on_after_swing_it_fix():
 def _seed(
     tmp_path, *, extra_bar: str | None = None, extra_codes: int = 1, extra_day: dt.date | None = None,
     premarket: bool = False, canary: int | None = 2_060_000, shift_base: bool = False,
-    adj_seam_day: dt.date | None = None,
+    adj_seam_day: dt.date | None = None, stale_supply: int = 0,
 ):
     """``extra_bar``: 그 분에 ``extra_codes`` 종목 봉을 더한다(``extra_day`` 기본 T). ``premarket``: T 의
     08:00~08:59 전 종목 봉(진짜 새 세션). 조정주가는 원주가 × 0.5 — ``adj_seam_day`` 면 000000 의 그날부터 × 0.25
-    (이벤트 없는 이음매)."""
+    (이벤트 없는 이음매). ``stale_supply``: T 의 수급 거래량이 일봉과 다른(잠정치가 남은) 종목 수."""
     path = tmp_path / "q.db"
     con = storage.connect(path)
     con.execute("CREATE TABLE minute_bars (code TEXT, ts TEXT, open REAL, high REAL, low REAL, close REAL,"
@@ -509,8 +509,10 @@ def _seed(
         close = prev + 300  # 애프터마켓 섞인 종가
         base = prev * 1.01 if shift_base else prev
         for day, cl, flu in ((d0, prev, 0.0), (d1, close, round((close / base - 1) * 1e4, 2))):
-            con.execute("INSERT INTO supply_demand (code, date, close, flu_rt, source) VALUES (?,?,?,?, 'kiwoom')",
-                        (code, day.isoformat(), cl, flu))
+            vol = 900 if day == d1 and i < stale_supply else 1_000
+            con.execute("INSERT INTO supply_demand (code, date, close, flu_rt, acc_trde_qty, source)"
+                        " VALUES (?,?,?,?,?, 'kiwoom')", (code, day.isoformat(), cl, flu, vol))
+            con.execute("INSERT INTO daily_bars (code, date, close, volume) VALUES (?,?,?,1000)", (code, day.isoformat(), cl))
     if extra_bar:
         for i in range(extra_codes):
             con.execute("INSERT INTO minute_bars VALUES (?,?,?,?,?,?,?,?)",
@@ -616,6 +618,46 @@ def test_main_too_few_pairs_is_sample_shortage(tmp_path, capsys):
     con.close()
     assert dc.main(["--db", path, *ASOF]) == 1
     assert "[FAIL:표본 부족] identity" in capsys.readouterr().out
+
+
+# ── 수급 확정 ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("bars, missing, differ, ok, kind", [
+    (2_644, 3, 0, True, "supply"),        # 2026-12-23 실측
+    (2_640, 3, 14, True, "supply"),       # 실측 최대(2026-12-02)
+    (2_640, 2_640, 0, False, "supply"),   # 수급이 통째로 없다
+    (2_640, 3, 1_800, False, "supply"),   # 16:00 잠정치가 남았다
+    (0, 0, 0, False, "sample"),
+])
+def test_supply_vs_bars_threshold(bars, missing, differ, ok, kind):
+    r = dc.check_supply_vs_bars(AFTER_DAY, bars, missing, differ)
+    assert (r.ok, r.kind) == (ok, kind)
+
+
+def test_main_fails_when_supply_kept_provisional_values(tmp_path, capsys):
+    assert dc.main(["--db", _seed(tmp_path, stale_supply=14), *ASOF]) == 0   # 14/300 = 4.7%
+    capsys.readouterr()
+    assert dc.main(["--db", _seed(tmp_path / "b", stale_supply=30), *ASOF]) == dc.EXIT_DATA_FAIL
+    assert "[FAIL:수급 미확정] supply_vs_bars 2026-10-08" in capsys.readouterr().out
+
+
+def test_main_fails_when_supply_has_no_rows_for_the_last_bar_day(tmp_path, capsys):
+    """거래일 달력이 supply_demand 라, 이 검사가 없으면 T 수급이 통째로 없는 날 T-1 만 보고 통과한다."""
+    path = _seed(tmp_path)
+    con = storage.connect(path)
+    con.execute("DELETE FROM supply_demand WHERE date = '2026-10-08'")
+    con.commit()
+    con.close()
+    assert dc.main(["--db", path, *ASOF]) == dc.EXIT_DATA_FAIL
+    assert "[FAIL:수급 미확정] supply_vs_bars 2026-10-08: 일봉 300종목 중 수급 없음 300" in capsys.readouterr().out
+
+
+def test_only_daily_finalize_accepts_supply_gaps():
+    """수급 누락을 넘기는 플래그는 뒤에 이 검사가 도는 DAG 에서만 쓴다."""
+    dags = pathlib.Path(__file__).parents[1] / "dags"
+    users = {p.name for p in dags.glob("*.py") if '"--supply-gaps-ok"' in p.read_text(encoding="utf-8")}
+    assert users == {"daily_finalize.py"}
 
 
 # ── DSN 은 환경변수로만 ─────────────────────────────────────────────────────

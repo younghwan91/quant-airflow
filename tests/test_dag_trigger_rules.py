@@ -48,7 +48,7 @@ def test_judge_news_runs_even_if_collectors_fail(dag_file):
 
 
 def test_collectors_keep_default_trigger_rule():
-    """수집 태스크는 기본(all_success) 그대로 — 실패가 런을 빨갛게 남겨 알림이 간다."""
+    """수집 태스크는 기본(all_success) 그대로 — 실패는 태스크 콜백이 알린다(런은 마지막 태스크를 따라 success)."""
     for dag_file in ("daily_news.py", "premarket_news_judgment.py"):
         assert _trigger_rule(dag_file, "collect_dart_disclosures") is None
 

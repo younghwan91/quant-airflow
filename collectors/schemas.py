@@ -21,12 +21,15 @@ class SweepStats(TypedDict, total=False):
     """키움 전종목·업종 스윕의 집계 — ``kiwoom_cli.sweep_exit_code``·``storage.progress_line`` 입력.
 
     수집기마다 쓰는 키가 조금씩 다르다(``daily_bars`` 는 ``events``, ``short_credit`` 은
-    ``ss_rows``·``cb_rows``). 판정은 ``done``·``failed``·``skipped`` 만 보고 없는 키는 0 이다.
+    ``ss_rows``·``cb_rows``, ``combined`` 은 ``unpaired``·``empty``). 판정은 ``done``·``failed``·``skipped``·
+    ``unpaired``·``empty`` 만 보고 없는 키는 0 이다.
     """
 
     done: int
     failed: int
     skipped: int
+    unpaired: int
+    empty: int
     rows: int
     events: int
     ss_rows: int
@@ -40,6 +43,7 @@ class NewsJudgeStats(TypedDict):
     judged: int
     parse_failures: int
     api_failures: int
+    batch_errors: int
     in_flight: int
     input_tokens: int
     cache_creation_input_tokens: int

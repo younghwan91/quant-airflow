@@ -49,7 +49,14 @@ from datetime import timedelta
 import pendulum
 from airflow.decorators import dag, task
 
-from _common import DAG_DEFAULT_ARGS, DEFAULT_TASK_KW, kiwoom_env, run_collector, timescale_dsn
+from _common import (
+    DAG_DEFAULT_ARGS,
+    DEFAULT_TASK_KW,
+    kiwoom_env,
+    run_collector,
+    run_price_adjust,
+    timescale_dsn,
+)
 
 
 @dag(
@@ -81,21 +88,17 @@ def daily_finalize() -> None:
             sys.executable, "-m", "collectors.combined",
             "--market", "all", "--prod", "--rate", "0.9",
             "--daily-days", "3", "--sd-days", "3",
+            # 일봉은 다 왔는데 수급만 빠졌으면 초록으로 끝낸다 — 재시도(~48분)를 기다리면 조정주가가 08:20 을 넘어
+            # 07:43 모의매매가 어제 조정주가를 읽는다. 빠진 수급은 check_data_quality 가 [FAIL:수급 미확정] 으로 알린다.
+            "--supply-gaps-ok",
             "--db", timescale_dsn(),
         ], env=kiwoom_env())
 
     @task(**DEFAULT_TASK_KW)
     def rebuild_adjusted() -> None:
         """swing-it ``price_adjust`` 로 ``daily_bars_adjusted`` 를 다시 만든다."""
-        # daily_price_adjust 와 같은 커맨드. 그쪽(16:55)은 T 를 잠정치로 만들었으므로 여기서 다시 만든다.
-        run_collector(
-            [
-                sys.executable, "-m", "swing_it.price_adjust",
-                "--rebuild-db", "--db", timescale_dsn(),
-            ],
-            env={**os.environ, "PYTHONPATH": "/opt/swing-it/src"},
-            cwd="/opt/swing-it",
-        )
+        # daily_price_adjust(16:55)는 T 를 잠정치로 만들었으므로, 확정치로 덮은 뒤 여기서 다시 만든다.
+        run_price_adjust()
 
     @task(retries=0, trigger_rule="all_done", execution_timeout=timedelta(minutes=10))
     def check_data_quality() -> None:
@@ -104,7 +107,7 @@ def daily_finalize() -> None:
         # all_done: 상류(재수집·조정주가)가 실패해도 검사는 돈다 — 그날 원천이 바뀐 것이 상류 실패의 원인일 수 있다.
         # 평소 수 초(실DB 1회 ~8~13초), 10분이면 걸린 것이다.
         # 실패 줄 머리 [FAIL:<원인>] = 접속 실패(종료 3)·표본 부족·항등식 불일치·세션 이탈·카나리아·조정주가 이음매·
-        # 조정주가 카나리아·주식수 카나리아·주식수 결측률(종료 1). [WARN] 은 통과(data_checks.ADJUSTED_STRICT·SHARES_STRICT).
+        # 조정주가 카나리아·주식수 카나리아·주식수 결측률·수급 미확정(종료 1). [WARN] 은 통과(data_checks.ADJUSTED_STRICT·SHARES_STRICT).
         # 데이터 실패 = 원천 정의가 바뀌었다(새 세션·flu_rt 기준가·수정주가 혼입) — 메시지대로 docs/schema.md 와 같이 본다.
         # DSN 은 환경변수로 — 명령줄에 두면 ps 에 비밀번호가 찍힌다(data_checks 는 --db 에 DSN 을 거부한다).
         run_collector(

@@ -9,6 +9,7 @@ import zipfile
 import pytest
 
 from collectors.krx_index_changes import (
+    Board,
     collect,
     effective_date,
     is_periodic_main,
@@ -135,3 +136,34 @@ def test_collect_writes_notices_changes_members_and_resumes(tmp_path):
     assert con.execute("SELECT count(*) FROM index_constituents").fetchone()[0] == 150
     again = collect(con, board, now=now)
     assert again["new_notices"] == 0 and again["periodic"] == 0 and board.downloads == 1
+
+
+class _BoardWithBadNotice(_FakeBoard):
+    """옛 정기변경 공지 하나가 xlsx 없이 올라온 게시판 — 뒤에 멀쩡한 공지가 있다."""
+
+    def posts(self):
+        return [(400, "KOSPI 200 구성종목 정기변경 안내", dt.date(2016, 5, 24)), *super().posts()]
+
+    def files(self, seq):
+        return [("1", "정기변경.pdf")] if seq == 400 else super().files(seq)
+
+
+def test_one_unreadable_notice_does_not_block_later_ones(tmp_path):
+    con = connect(tmp_path / "t.db")
+    with pytest.raises(RuntimeError, match="#400"):          # 끝까지 간 뒤 빨갛게 끝난다
+        collect(con, _BoardWithBadNotice())
+    assert con.execute("SELECT count(*) FROM index_notices").fetchone()[0] == 3
+    assert con.execute("SELECT count(DISTINCT bbs_seq) FROM index_constituents").fetchone()[0] == 1
+    with pytest.raises(RuntimeError, match="#400"):          # 다음 실행도 그 공지만 다시 시도한다
+        collect(con, _BoardWithBadNotice())
+
+
+def test_posts_raises_when_the_list_markup_matches_nothing():
+    class _Resp:
+        text = "<html>개편된 게시판</html>"
+
+        def raise_for_status(self):
+            pass
+
+    with pytest.raises(RuntimeError, match="0건"):
+        Board(request=lambda *a, **k: _Resp(), sleep=lambda s: None).posts()

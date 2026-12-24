@@ -37,7 +37,7 @@ import pandas as pd
 from krx_fundamentals_client import DartQuotaExceededError, DartScraper, FinancialStatement, ReportType
 
 from .settings import DartSettings
-from .storage import universe_query
+from .storage import CHECKED_DART_FILING_DATES, universe_query
 
 # reprt_code: Q1, half-year(=Q2 cumulative), Q3, annual.
 QUARTER_REPORT_TYPE: dict[int, ReportType] = {
@@ -207,7 +207,11 @@ async def _fetch_with_rotation(
         quarter: 1~4 분기.
 
     Returns:
-        ``(ni, nip, rev, revp, oi, oip)``. 모든 키가 020 이면 all-``None``.
+        ``(ni, nip, rev, revp, oi, oip)``. all-``None`` 은 미제출(013)뿐이다.
+
+    Raises:
+        DartQuotaExceededError: 모든 키가 020 일 때 — all-``None`` 으로 돌려주면 "안 낸 회사"와 구분이 안 돼
+            남은 종목 전부가 조용히 빠진 채 ``DONE``·exit 0 이 된다.
     """
     report_type = QUARTER_REPORT_TYPE[quarter]
     while True:
@@ -217,9 +221,13 @@ async def _fetch_with_rotation(
             return _statement_to_tuple(stmt)
         except DartQuotaExceededError:
             if ki[0] + 1 >= len(keys):
-                return (None, None, None, None, None, None)
+                raise
             ki[0] += 1
             print(f"DART 키 일한도(020) 도달 → 키{ki[0] + 1}로 로테이션 (fnlttSinglAcnt)", flush=True)
+
+
+#: DART 가 아무 status 도 안 줬는데 배치가 통째로 빈 경우의 실패 사유(:func:`_fetch_multi_with_rotation`).
+NO_RESPONSE = "응답없음"
 
 
 async def _fetch_multi_with_rotation(
@@ -235,6 +243,10 @@ async def _fetch_multi_with_rotation(
     reported as a quiet success (see :func:`collect_all_financials_batched`'s
     docstring for the incident this guards against).
 
+    **통신 실패도 실패로 센다.** 설치된 클라이언트(핀 0f2a1ad)는 타임아웃·연결 오류를 삼키고 ``on_status`` 를 안 부른다 —
+    배치 하나(100종목)가 빠져도 ``DONE``·exit 0 이었다. 미제출이면 013 이 오므로, 013 없이 전부 ``None`` 인 배치는
+    :data:`NO_RESPONSE` 다. 값이 아니라 재무제표 객체로 본다 — 000 인데 아는 계정이 없는 배치는 정상이다.
+
     Args:
         scrapers: ``{key: DartScraper(key)}``.
         keys: DART API 키 순서.
@@ -244,15 +256,15 @@ async def _fetch_multi_with_rotation(
         quarter: 1~4 분기.
 
     Returns:
-        ``({종목코드: 6-튜플}, 첫 실패 status 또는 None)``. 모든 키가 020 이면 all-``None`` 과 ``"020"``.
+        ``({종목코드: 6-튜플}, 첫 실패 status 또는 None)``. 모든 키가 020 이면 all-``None`` 과 ``"020"``,
+        status 없이 all-``None`` 이면 :data:`NO_RESPONSE`.
     """
     report_type = QUARTER_REPORT_TYPE[quarter]
     statuses: list[str] = []
 
     def on_status(status: str, _context: str) -> None:
-        """013(미제출, 정상)이 아닌 DART status 를 모은다."""
-        if status != "013":
-            statuses.append(status)
+        """000 이 아닌 DART status 를 모은다(013 은 미제출, 정상)."""
+        statuses.append(status)
 
     while True:
         scraper = scrapers[keys[ki[0]]]
@@ -268,14 +280,14 @@ async def _fetch_multi_with_rotation(
             print(f"DART 키 일한도(020) 도달 → 키{ki[0] + 1}로 로테이션 (fnlttMultiAcnt)", flush=True)
             statuses = []
 
-    failure = statuses[0] if statuses else None
+    failure = next((status for status in statuses if status != "013"), None)
+    if not statuses and all(stmt is None for stmt in result.values()):
+        failure = NO_RESPONSE
     six_tuples = {ticker: _statement_to_tuple(stmt) for ticker, stmt in result.items()}
     return six_tuples, failure
 
 
-#: 정정공시 report_nm 의 보고서 종류 → (달력 분기, 그 분기의 기준월). 기준월이
-#: 안 맞으면(3월·6월 결산사 등) 달력 분기로 수집하는 이 수집기의 period 와
-#: 대응하지 않으므로 무시한다.
+#: 정기보고서 종류 → 12월 결산사의 {기준월: 분기}. 기준월이 여기 없으면 비12월 결산사다(:func:`_december_year_ends`).
 _REPORT_KIND_QUARTERS: dict[str, dict[str, int]] = {
     "분기보고서": {"03": 1, "09": 3},
     "반기보고서": {"06": 2},
@@ -284,21 +296,32 @@ _REPORT_KIND_QUARTERS: dict[str, dict[str, int]] = {
 _CORRECTED_REPORT_RE = re.compile(r"^\[[^\]]*정정\]\s*(분기보고서|반기보고서|사업보고서)\s*\((\d{4})\.(\d{2})\)")
 
 
-def _corrected_period(report_nm: str) -> str | None:
-    """``[기재정정]반기보고서 (2026.06)`` → ``"2026Q2"``. 정정 정기보고서가 아니면 ``None``.
+#: 정기보고서 종류 → 회계연도 안에서의 순서. 분기보고서는 이름만으로 1분기인지 3분기인지 모른다.
+_REPORT_KIND_ORDER = {"분기보고서": (1, 3), "반기보고서": (2,), "사업보고서": (4,)}
+
+
+def _corrected_periods(report_nm: str) -> set[str]:
+    """정정된 정기보고서가 고쳤을 수 있는 ``period`` 들. ``[기재정정]반기보고서 (2026.06)`` → ``{"2026Q2"}``.
+
+    DART 의 ``bsns_year`` 는 **기준월의 연도**, 분기는 회계연도 안의 순서다(2026-12-24 ``fnlttMultiAcnt`` 의 ``thstrm_dt`` 로
+    확인). 6월 결산 001080 은 2026.03 분기보고서 = 2026Q3 · 2026.06 사업 = 2026Q4 · 2026.09 분기 = 2026Q1, 3월 결산 021880 은
+    2026.09 반기 = 2026Q2, 9월 결산 003610 은 2025.12 분기 = 2025Q1. 12월 결산 기준월로만 옮기던 때는 비12월 결산사의
+    정정이 버려지거나(반기·사업보고서) 엉뚱한 분기를 다시 물었다(950210 의 2026.09 분기보고서는 2026Q3 이 아니라 2026Q1).
+
+    분기보고서는 결산월을 모르면 1분기인지 3분기인지 갈리지 않으므로 둘 다 준다 — 안 고쳐진 쪽은 다시 받아도 값이 같아
+    ``upsert_earnings`` 가 쓰지 않는다.
 
     Args:
         report_nm: DART ``report_nm``.
 
     Returns:
-        ``"YYYYQn"``, 정정 정기보고서가 아니거나 비12월 결산 기준월이면 ``None``.
+        ``"YYYYQn"`` 집합, 정정 정기보고서가 아니면 빈 집합.
     """
     m = _CORRECTED_REPORT_RE.match(report_nm.strip())
     if not m:
-        return None
-    kind, year, month = m.groups()
-    q = _REPORT_KIND_QUARTERS[kind].get(month)
-    return f"{year}Q{q}" if q else None
+        return set()
+    kind, year, _month = m.groups()
+    return {f"{year}Q{q}" for q in _REPORT_KIND_ORDER[kind]}
 
 
 async def _corrected_filings(
@@ -353,12 +376,40 @@ async def _corrected_filings(
             return out, str(status)
         for item in data.get("list", []):
             code = (item.get("stock_code") or "").strip()
-            period = _corrected_period(item.get("report_nm") or "")
-            if code and period in periods:
-                out.add((code, period))
+            if code:
+                out |= {(code, p) for p in _corrected_periods(item.get("report_nm") or "") if p in periods}
         if page >= int(data.get("total_page", 1)):
             return out, None
         page += 1
+
+
+#: 정정 재조회가 보는 첫 연도 — ``earnings`` 이력의 시작(earnings_backfill ``--from-year`` 와 같다).
+CORRECTIONS_FROM_YEAR = 2016
+#: 이번 실행 분기 밖의 정정 재조회에 쓸 ``fnlttMultiAcnt`` 호출 상한 — 키 하루 한도 20,000 의 1%. 분기마다 최소 1콜이라
+#: 평소엔 정정이 걸친 분기 수(45일 창에 많아야 수십)다.
+MAX_CORRECTION_CALLS = 200
+
+
+def _cap_corrections(pairs: set[tuple[str, str]], max_calls: int) -> tuple[set[tuple[str, str]], int]:
+    """최근 분기부터 ``max_calls`` 배치 안에 드는 정정 조합만 남긴다.
+
+    Args:
+        pairs: ``{(code, "YYYYQn")}``.
+        max_calls: ``fnlttMultiAcnt`` 호출 상한(한 호출 = 한 분기 ``MULTI_BATCH_SIZE`` 종목).
+
+    Returns:
+        ``(남긴 조합, 상한에 걸려 뺀 건수)``.
+    """
+    by_period: dict[str, list[tuple[str, str]]] = {}
+    for pair in sorted(pairs):
+        by_period.setdefault(pair[1], []).append(pair)
+    kept: set[tuple[str, str]] = set()
+    left = max_calls
+    for period in sorted(by_period, reverse=True):
+        take = by_period[period][:left * MULTI_BATCH_SIZE]
+        kept.update(take)
+        left -= -(-len(take) // MULTI_BATCH_SIZE)
+    return kept, len(pairs) - len(kept)
 
 
 async def collect_all_financials_batched(
@@ -375,6 +426,7 @@ async def collect_all_financials_batched(
     knowledge_date: str = "today",
     failures: list[tuple[str, str]] | None = None,
     filed_dates: dict[tuple[str, str], str] | None = None,
+    december: dict[str, str | None] | None = None,
 ) -> "list[tuple[str, str, str, str, float | None, float | None, float | None, float | None, float | None, float | None]]":
     """Collect every (code, period) via ``fnlttMultiAcnt`` batches of ``batch_size``.
 
@@ -414,6 +466,9 @@ async def collect_all_financials_batched(
             있으면 ``max(avail, 접수일)`` 을 찍는다(AUDIT M-01).
         filed_dates: ``{(code, "YYYYQn"): "YYYYMMDD"}`` — ``earnings_disclosures`` periodic
             접수일(:func:`_filed_dates`). ``knowledge_date="avail"`` 일 때만 쓴다. 없는 (종목, 분기)는 ``avail``.
+        december: ``{code: 12월 결산인 첫 분기}``(:func:`_december_year_ends`). ``knowledge_date="avail"`` 일 때만 쓴다.
+            비12월 결산사, 그리고 결산월 근거도 그 분기 접수일도 없는 종목은 ``today`` 를 찍는다 — 늦은 도장은
+            안전하고 이른 도장은 lookahead 다. ``None`` 이면 모두 12월 결산으로 본다.
 
     Returns:
         Rows ready for :func:`.storage.upsert_earnings` — one per (code, period)
@@ -427,6 +482,7 @@ async def collect_all_financials_batched(
     ki = [0]
     rows: list[tuple] = []
     failures = [] if failures is None else failures
+    stamped_today: set[str] = set()
     for year, q in periods:
         avail = _available_date(f"{year}-{QUARTER_END[q][:2]}-{QUARTER_END[q][2:]}",
                                is_annual=(q == 4)).strftime("%Y%m%d")
@@ -445,12 +501,20 @@ async def collect_all_financials_batched(
                     continue
                 if knowledge_date == "avail":
                     filed = filed_dates.get((sc, period))
-                    kd = max(avail, filed) if filed else avail   # 늦게 낸 실적은 접수일(M-01)
+                    dec = _is_december(december, sc, period)
+                    if dec is False or (dec is None and not filed):
+                        kd = today   # 회계분기 라벨이라 avail·접수일이 다른 분기 것일 수 있다
+                        stamped_today.add(sc)
+                    else:
+                        kd = max(avail, filed) if filed else avail   # 늦게 낸 실적은 접수일(M-01)
                 else:
                     kd = today
                 rows.append((sc, period, avail, kd, ni, nip, rev, revp, oi, oip))
             await asyncio.sleep(sleep)
         print(f"[{period}] 누적 rows={len(rows)}", flush=True)
+    if stamped_today:
+        print(f"비12월 결산·결산월 미상 {len(stamped_today)}종목은 knowledge_date={today}: "
+              f"{' '.join(sorted(stamped_today))}", flush=True)
     return rows
 
 
@@ -531,6 +595,126 @@ def _known_bad(con: Any, periods: list[tuple[int, int]]) -> set[tuple[str, str]]
     return bad
 
 
+#: 그 종목 다른 분기 규모의 중앙값에서 이 배수를 벗어나면 단위 오류로 본다(023·``dart_shares.UNIT_ERROR_RATIO`` 와 같은 값).
+SCALE_ERROR_RATIO = 500
+#: 이미 아는 같은 숫자의 정확히 1,000^k 배로 확인된 행은 이만큼만 벗어나도 단위 오류다(096040 2025Q3, 매출이 준 해의 ×1,000).
+CONFIRMED_SCALE_RATIO = 30
+#: 비교할 다른 분기가 이보다 적으면 판정하지 않는다 — 그중 하나가 틀린 값이면 맞는 행을 버린다(323350, 2행일 때 실측).
+MIN_SCALE_REFS = 3
+
+
+def _thousands(new: list[float | None], old: list[float | None]) -> float | None:
+    """같은 숫자여야 할 두 벌이 모두 같은 1,000^k 배(±10%)면 그 배수, 아니면 ``None``.
+
+    Args:
+        new: 이번에 받은 값들.
+        old: 이미 아는 같은 항목 값들.
+
+    Returns:
+        1e3·1e6·1e-3·1e-6 중 하나, 배수가 아니거나 견줄 값이 없으면 ``None``.
+    """
+    ratios = [abs(n / o) for n, o in zip(new, old) if n and o]
+    return next((k for k in (1e3, 1e6, 1e-3, 1e-6) if ratios and all(0.9 <= r / k <= 1.1 for r in ratios)), None)
+
+
+def _scale_error(period: str, values: tuple[float | None, ...],
+                 known: dict[str, tuple[float | None, ...]]) -> float | None:
+    """단위 오류로 보이는 행이면 평소 규모 대비 배수, 아니면 ``None``.
+
+    규모 = 당기 순이익·매출·영업이익 절대값 중 최대 — 매출이 거의 없던 회사의 첫 매출이나 적자 전환처럼 한 항목만
+    튀는 진짜 변화는 안 걸린다. **매출이 있는 분기끼리, 없는 분기끼리** 견준다: 스팩은 합병하면 규모가 1,000배로 뛴다.
+    위로는 모든 값이 1,000 의 배수일 때만, 아래로는 매출이 있을 때만 본다(스팩의 몇백만 원은 진짜다).
+
+    Args:
+        period: ``"YYYYQn"``.
+        values: 순이익·전년, 매출·전년, 영업이익·전년 6-튜플.
+        known: 그 종목의 ``{period: 6-튜플}``. 같은 분기가 있으면 이전 판으로 본다.
+
+    Returns:
+        규모 / 중앙값, 단위 오류가 아니거나 판정할 수 없으면 ``None``.
+    """
+    current, prior = list(values[0::2]), list(values[1::2])
+    size = max((abs(v) for v in current if v), default=0.0)
+    has_revenue = bool(values[2])
+    refs = sorted(
+        s for p, old in known.items() if p != period and bool(old[2]) == has_revenue
+        and (s := max((abs(v) for v in old[0::2] if v), default=0.0)))
+    if not size or len(refs) < MIN_SCALE_REFS:
+        return None
+    ratio = size / refs[len(refs) // 2]
+    up = ratio > 1 and all(v % 1000 == 0 for v in current if v)
+    if not up and not (ratio < 1 and has_revenue):
+        return None
+    off = max(ratio, 1 / ratio)
+    if off >= SCALE_ERROR_RATIO:
+        return ratio
+    year, quarter = int(period[:4]), period[4:]
+    same, before, after = (known.get(p) for p in (period, f"{year - 1}{quarter}", f"{year + 1}{quarter}"))
+    confirmed = (
+        _thousands(current, list(same[0::2])) if same else None,        # 같은 분기의 이전 판
+        _thousands(prior, list(before[0::2])) if before else None,      # 이 공시의 전년 동기 = 작년 행의 당기
+        _thousands(current, list(after[1::2])) if after else None)      # 이 공시의 당기 = 내년 행의 전년 동기
+    if off >= CONFIRMED_SCALE_RATIO and any(k and (k > 1) == (ratio > 1) for k in confirmed):
+        return ratio
+    return None
+
+
+def drop_scale_errors(
+    rows: list[tuple], known: dict[str, dict[str, tuple[float | None, ...]]],
+) -> tuple[list[tuple], list[tuple[tuple, float]]]:
+    """(남길 행, 버린 (행, 배수)) — 회사가 단위를 잘못 적어 낸 공시를 적재 전에 뺀다.
+
+    2026-10-12·15 정정 재조회가 002880·250030 2026Q2 를 ×1,000 으로 넣었고 다음 정정까지 한 달 넘게 최신 판이었다.
+    나눠서 고치지 않는다(023 과 같은 이유 — 틀린 값보다 없는 값). 버린 분기는 다음 실행이 다시 묻는다.
+    실측(2026-12-24): 기존 96,615행에 걸면 8행(전부 단위 오류). 023 이 손으로 가려낸 20행은 뒤 분기까지 견주면 모두, 매일
+    수집처럼 앞 분기만 있으면 16행을 잡는다. 버린 행은 기준이 되지 않으므로 **진짜로 500배 넘게 큰 회사가 되면 계속 버린다** —
+    이력의 최대 도약은 358배(034810 2021Q4)라 아직 없다. 같은 종목의 ⚠️ 줄이 분기를 넘겨 이어지면 이 경우를 의심한다.
+
+    Args:
+        rows: ``(code, period, avail, knowledge_date, *6값)`` 행들.
+        known: ``{code: {period: 6-튜플}}``(:func:`_known_figures`). 같은 묶음의 다른 분기도 함께 견준다.
+
+    Returns:
+        ``(남길 행, [(버린 행, 평소 규모 대비 배수)])`` — 입력 순서 유지.
+    """
+    batch: dict[str, dict[str, tuple[float | None, ...]]] = {}
+    for r in rows:
+        batch.setdefault(r[0], {})[r[1]] = r[4:]
+    keep, dropped = [], []
+    for r in rows:
+        code, period = r[0], r[1]
+        have = known.get(code, {})
+        refs = {**{p: v for p, v in batch[code].items() if p != period}, **have}
+        ratio = _scale_error(period, r[4:], refs)
+        if ratio is None:
+            keep.append(r)
+        else:
+            dropped.append((r, ratio))
+    return keep, dropped
+
+
+def _known_figures(con: Any, codes: set[str]) -> dict[str, dict[str, tuple[float | None, ...]]]:
+    """``earnings`` 에 있는 그 종목들의 분기별 최신 판 6값.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        codes: 종목코드 집합.
+
+    Returns:
+        ``{code: {period: (순이익, 전년, 매출, 전년, 영업이익, 전년)}}``.
+    """
+    if not codes:
+        return {}
+    from .storage import fetchall
+    out: dict[str, dict[str, tuple[float | None, ...]]] = {}
+    for code, period, *values in fetchall(
+            con, "SELECT code, period, netinc, netinc_prior, revenue, revenue_prior, op_income, op_income_prior "
+                 "FROM earnings ORDER BY knowledge_date"):
+        if code in codes:
+            out.setdefault(code, {})[period] = tuple(values)   # 뒤에 오는 늦은 판이 이긴다
+    return out
+
+
 def _filed_dates(con: Any, periods: list[tuple[int, int]]) -> dict[tuple[str, str], str]:
     """``earnings_disclosures`` periodic(사업·반기·분기보고서) 원본 접수일 — ``--knowledge-date avail`` 의 하한.
 
@@ -549,6 +733,107 @@ def _filed_dates(con: Any, periods: list[tuple[int, int]]) -> dict[tuple[str, st
     wanted = {f"{y}Q{q}" for y, q in periods}
     rows = fetchall(con, "SELECT code, period, rcept_dt FROM earnings_disclosures WHERE kind = 'periodic'")
     return {(c, p): str(dt).replace("-", "")[:8] for c, p, dt in rows if p in wanted}
+
+
+#: 정기보고서 보고서명(괄호 접두 허용) → 종류·기준월. '회계법인사업보고서'·'사업보고서(유동화전문회사)' 는 안 맞는다.
+_PERIODIC_TITLE_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?(분기보고서|반기보고서|사업보고서)\s*\(\d{4}\.(\d{2})\)")
+#: ``earnings_disclosures`` 정기보고서가 온전히 있는 첫 분기(백필이 접수일 2019-01-01 부터).
+DISCLOSURES_FROM = "2019Q1"
+#: 12월 결산이면 있어야 할 보고서가 이만큼 비어야 비12월 결산으로 본다. 1~2건은 보고서를 못 낸 회사나
+#: 접수일 수집이 밀린 분기에서도 나온다(007630·028040·030790·045890·080440 이 2건, 실측 2026-12-24).
+MIN_MISSING_REPORTS = 3
+
+
+def _is_december(december: dict[str, str | None] | None, code: str, period: str) -> bool | None:
+    """그 종목의 그 분기가 12월 결산 회계연도의 것인가.
+
+    Args:
+        december: :func:`_december_year_ends` 결과. ``None`` 이면 가리지 않는다(전부 12월로 본다).
+        code: 종목코드.
+        period: ``"YYYYQn"``.
+
+    Returns:
+        참·거짓, 근거가 없는 종목이면 ``None``.
+    """
+    if december is None:
+        return True
+    if code not in december:
+        return None
+    start = december[code]
+    return start is not None and period >= start
+
+
+def _half_years(period: str) -> int:
+    """반기 단위 순번(``"2026Q2"`` 다음이 ``"2026Q4"``).
+
+    Args:
+        period: ``"YYYYQ2"`` 또는 ``"YYYYQ4"``.
+
+    Returns:
+        이웃한 반기끼리 1 차이 나는 정수.
+    """
+    return int(period[:4]) * 2 + (period[-1] == "4")
+
+
+def _december_year_ends(con: Any) -> dict[str, str | None]:
+    """종목 → 12월 결산인 첫 분기(``""`` = 이력 전체, ``None`` = 비12월). 근거가 없으면 키가 없다 —
+    ``--knowledge-date avail`` 도장이 쓴다.
+
+    ``period`` 는 회계분기 라벨이라 비12월 결산사에선 달력 분기말 + 45일이 실제 공시보다 이르다(6월 결산
+    001080 의 2026Q1 = 7~9월, 접수 2026-11-11, avail 05-15). ``fnlttMultiAcnt`` 의 ``rcept_no`` 를 설치된
+    클라이언트가 버리므로 DB 에 있는 것으로 가린다. 비12월 결산의 근거:
+
+    - ``disclosures`` 보고서명의 기준월이 종류와 안 맞는다(``사업보고서 (2026.06)``).
+    - ``earnings_disclosures``(12월 결산 기준월만 담는다)에 마지막 반기·사업보고서 뒤로 분기보고서만
+      ``MIN_MISSING_REPORTS`` 건 이상 — 6월 결산사는 분기보고서 월(3·9월)만 12월 결산사와 같다.
+    - 접수일 백필을 마친 종목인데 마지막 정기보고서 행 뒤로 ``earnings`` 분기가 그만큼 더 있다(3·9월 결산사 등).
+
+    12월 결산의 근거는 반기(06)·사업(12)보고서 행이다. 둘 다면 비12월이 이긴다(6월 결산으로 바꾼 032800·334970).
+    **12월로 바꾼 회사**는 바꾼 뒤 첫 반기·사업보고서 행부터만 12월이다. 그 앞에 분기보고서 행이나 (접수일 백필을 마친 종목의)
+    ``earnings`` 분기가 ``MIN_MISSING_REPORTS`` 건 이상 있거나, 반기·사업보고서 행 사이가 그만큼 비었으면(12월 → 6월 → 12월로
+    두 번 바꾼 131100·227950) 바꾸기 전 이력이다. 033250 은 2023년까지 6월 결산이라 2019Q1 = 2019년 7~9월인데, 종목
+    단위로 12월이라 하던 때는 05-15 로 도장 찍었다. 이런 종목 14.
+    실측 2026-12-24: ``earnings`` 3,035종목 중 비12월 45, 근거 없음 77(신규 상장·2019 전 폐지). DART 의 실제 회계기간
+    (``fnlttMultiAcnt`` 반기 ``thstrm_dt``, 2019~2026, 2,927종목)과 맞추면 비12월을 12월로 본 것 0, 반대로 본 것 5종목
+    10개 해(023960·032800·066110·160600·334970 — 늦은 도장이라 미래를 당겨 보지는 않는다).
+
+    Args:
+        con: ``storage.connect()`` 연결.
+
+    Returns:
+        ``{code: 12월 결산인 첫 "YYYYQn" | "" | None}``.
+    """
+    from .storage import checked_codes, fetchall
+    periodic: dict[str, set[str]] = {}
+    for code, period in fetchall(con, "SELECT code, period FROM earnings_disclosures WHERE kind = 'periodic'"):
+        periodic.setdefault(code, set()).add(period)
+    scanned = checked_codes(con, CHECKED_DART_FILING_DATES)
+    reported: dict[str, set[str]] = {}
+    for code, period in fetchall(con, "SELECT DISTINCT code, period FROM earnings WHERE period >= ?",
+                                 (DISCLOSURES_FROM,)):
+        if code in scanned:
+            reported.setdefault(code, set()).add(period)
+
+    out: dict[str, str | None] = {}
+    for code in periodic.keys() | reported.keys():
+        have, quarters = periodic.get(code, set()), reported.get(code, set())
+        half_or_annual = sorted(p for p in have if p[-1] in "24")
+        if half_or_annual:
+            first = half_or_annual[0]
+            out[code] = first if sum(p < first for p in have | quarters) >= MIN_MISSING_REPORTS else ""
+            for before, after in zip(half_or_annual, half_or_annual[1:]):
+                if _half_years(after) - _half_years(before) > MIN_MISSING_REPORTS:
+                    out[code] = after
+        last = half_or_annual[-1] if half_or_annual else ""
+        if (sum(p > last for p in have) >= MIN_MISSING_REPORTS
+                or sum(p > max(have, default="") for p in quarters) >= MIN_MISSING_REPORTS):
+            out[code] = None
+    for code, title in fetchall(con, "SELECT DISTINCT ticker, title FROM disclosures "
+                                     "WHERE source = 'dart' AND ticker <> '' AND title LIKE ?", ("%보고서 (%",)):
+        m = _PERIODIC_TITLE_RE.match(title.strip())
+        if m and m.group(2) not in _REPORT_KIND_QUARTERS[m.group(1)]:
+            out[code] = None
+    return out
 
 
 def _recent_quarters(n: int, today: datetime | None = None) -> list[tuple[int, int]]:
@@ -634,7 +919,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         today: ``"YYYYMMDD"``.
 
     Returns:
-        종료 코드 — 0 성공, 1 배치·정정공시 목록 조회 실패가 있었을 때.
+        종료 코드 — 0 성공, 1 배치·정정공시 목록 조회 실패가 있었거나 종목별 경로가 일한도로 멈췄을 때.
 
     Raises:
         DartQuotaExceededError: corp_code 매핑에서 모든 키가 일한도일 때.
@@ -648,6 +933,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         # 키가 (code, period, knowledge_date)라 정정공시 버전까지 전부 딸려온다.
         done_periods: set[tuple[str, str]] = set()
         filed_dates: dict[tuple[str, str], str] = {}
+        december: dict[str, str | None] | None = None
         if args.db_table and periods:
             ph, ph_params = _period_placeholders(periods)
             existing = pd.read_sql_query(
@@ -658,19 +944,33 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             if args.knowledge_date == "avail":
                 # 늦게 낸 실적에 법정 마감일(avail)을 찍지 않도록 실제 접수일을 하한으로(M-01)
                 filed_dates = _filed_dates(con, periods)
-                print(f"정기보고서 접수일 {len(filed_dates)}건 (earnings_disclosures periodic)", flush=True)
+                december = _december_year_ends(con)
+                print(f"정기보고서 접수일 {len(filed_dates)}건 (earnings_disclosures periodic), "
+                      f"비12월 결산 {sum(d is None for d in december.values())}종목, 12월로 바꾼 {sum(bool(d) for d in december.values())}종목", flush=True)
         else:
             con.close()
 
         # 정정공시분은 done_periods 에 있어도 다시 받는다 — _corrected_filings 참고.
+        # 이번 실행의 분기 밖(2016~)도 본다 — 최근 2분기만 보던 때는 list.json 이 이미 준 2025Q4 등의 정정을 버렸고,
+        # 일요일 백필도 done 이라 건너뛰어 원본 값이 영영 최신이었다(2026-09-07~12-23 에 82건).
         refetch: set[tuple[str, str]] = set()
+        older: set[tuple[str, str]] = set()
         corrections_failure: str | None = None
         if args.db_table and periods and args.corrections_days:
-            refetch, corrections_failure = await _corrected_filings(
-                scrapers, keys, [0], {f"{y}Q{q}" for y, q in periods},
+            since = [(y, q) for y in range(CORRECTIONS_FROM_YEAR, int(today[:4]) + 1) for q in (1, 2, 3, 4)]
+            corrected, corrections_failure = await _corrected_filings(
+                scrapers, keys, [0], {f"{y}Q{q}" for y, q in since},
                 days=args.corrections_days, today=today)
+            blocked = corrected & _known_bad(con, since)   # 정정공시도 같은 틀린 단위로 온다(008700 2026Q2, 2026-10-12 재유입)
+            corrected -= blocked
+            if blocked:   # 정정이 단위를 바로잡았을 수도 있다 — 사람이 확인하고 legacy 행을 지워야 다시 받는다
+                print("⚠️ 단위 오류로 막아 둔 분기에 정정공시가 있다(받지 않음): "
+                      + " ".join(f"{c}/{p}" for c, p in sorted(blocked)), flush=True)
+            this_run = {f"{y}Q{q}" for y, q in periods}
+            refetch = {pair for pair in corrected if pair[1] in this_run}
+            older = corrected - refetch
             print(f"정정공시 {len(refetch)}건 재조회 (최근 {args.corrections_days}일, "
-                  f"이미 수집분 {len(refetch & done_periods)}건)", flush=True)
+                  f"이미 수집분 {len(refetch & done_periods)}건), 이전 분기 {len(older)}건", flush=True)
             done_periods -= refetch
 
         done: set[str] = set()
@@ -688,9 +988,23 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             rows = await collect_all_financials_batched(
                 scrapers, keys, corp_universe, periods, sleep=args.sleep,
                 done_periods=done_periods, today=today,
-                knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates)
+                knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates,
+                december=december)
+            older, over = _cap_corrections({p for p in older if p[0] in corp_universe}, MAX_CORRECTION_CALLS)
+            if over:
+                failures.append(("이전 분기 정정", f"상한 {MAX_CORRECTION_CALLS}콜 밖 {over}건"))
+            if older:
+                old_periods = {p for _, p in older}
+                rows += await collect_all_financials_batched(
+                    scrapers, keys, corp_universe, [(int(p[:4]), int(p[5])) for p in sorted(old_periods)],
+                    sleep=args.sleep, today=today, failures=failures,
+                    done_periods={(sc, p) for sc in corp_universe for p in old_periods} - older)
             from .storage import upsert_earnings
-            # rows=받아온 행, written=실제로 쓴 행(값이 같은 재조회분은 upsert 가 건너뜀)
+            rows, dropped = drop_scale_errors(rows, _known_figures(con, {r[0] for r in rows}))
+            for r, ratio in dropped:
+                print(f"⚠️ {r[0]} {r[1]}: 순이익 {r[4]} 매출 {r[6]} 영업이익 {r[8]} — 평소 규모의 {ratio:.3g}배, "
+                      "단위 오류로 보고 버린다", flush=True)
+            # rows=받아온 행(단위 오류 뺀), written=실제로 쓴 행(값이 같은 재조회분은 upsert 가 건너뜀)
             written = upsert_earnings(con, rows)
             con.close()
             print(f"DONE rows={len(rows)} written={written} (multi-batch)", flush=True)
@@ -711,7 +1025,10 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         f = open(args.out, "a", newline="", encoding="utf-8") if args.out else None
         w = csv.writer(f) if f else None
         n = 0
+        quota_stop = ""
         for i, code in enumerate(codes, 1):
+            if quota_stop:
+                break
             if not args.db_table and (code in done or code not in corp):
                 continue
             if args.db_table and code not in corp:
@@ -724,7 +1041,11 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
                 period = f"{year}Q{q}"
                 if args.db_table and (code, period) in done_periods:
                     continue
-                ni, nip, rev, revp, oi, oip = await _fetch_with_rotation(scrapers, keys, ki, code, year, q)
+                try:
+                    ni, nip, rev, revp, oi, oip = await _fetch_with_rotation(scrapers, keys, ki, code, year, q)
+                except DartQuotaExceededError:
+                    quota_stop = f"{code} {period} ({i}/{len(codes)} 종목)"
+                    break
                 await asyncio.sleep(args.sleep)
                 if not _has_figures((ni, nip, rev, revp, oi, oip)):
                     continue
@@ -742,6 +1063,9 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         if args.db_table:
             con.close()
         print(f"DONE rows={n}", flush=True)
+        if quota_stop:
+            print(f"❌ 모든 DART 키 일한도(020) — {quota_stop} 에서 멈췄다, 그 뒤는 못 받았다", file=sys.stderr, flush=True)
+            return 1
         if corrections_failure:
             print(f"❌ DART 정정공시 목록 조회 실패 (status={corrections_failure})", file=sys.stderr, flush=True)
             return 1

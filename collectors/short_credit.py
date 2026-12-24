@@ -1,8 +1,9 @@
 """Collect per-stock short selling (공매도) and credit balance (신용잔고) into SQLite.
 
 Sources:
-- ``ka10014`` 공매도추이 — daily short selling qty, outstanding short balance,
-  short ratio, avg price. Params: stk_cd, tm_tp="1", strt_dt, end_dt.
+- ``ka10014`` 공매도추이 — daily short selling qty, short ratio, avg price, and
+  ``ovr_shrts_qty`` (short qty summed from ``strt_dt``, **not** an outstanding
+  balance — see ``_build_ss_records``). Params: stk_cd, tm_tp="1", strt_dt, end_dt.
 - ``ka10013`` 신용매매동향 — daily new/repay/balance qty and ratio.
   Params: stk_cd, dt="0" (all available), qry_tp="1" (주식신용).
 
@@ -25,9 +26,8 @@ import time
 from typing import Any
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     date_days_ago,
     days_ago,
@@ -122,6 +122,10 @@ def _build_ss_records(code: str, resp: dict, cutoff: str, today: str) -> list[tu
 
     ``cutoff`` 이전과 미확정 세션(:func:`_is_settled`)은 버린다.
 
+    **``short_balance`` 는 이름과 달리 잔고가 아니다.** ``ovr_shrts_qty`` 는 요청 시작일(``strt_dt``)부터의 누적 공매도량이라
+    값이 ``--days`` 와 마지막에 쓴 런에 달렸다: 005930 2026-11-06 2,721,938 → 11-09 208,807(= 그날 ``short_qty``, 창이
+    새로 시작한 것). ka10014 에 잔고 필드는 없다 — 잔고로 읽지 않는다.
+
     Args:
         code: 종목코드.
         resp: ka10014 응답(``shrts_trnsn`` 목록).
@@ -143,7 +147,7 @@ def _build_ss_records(code: str, resp: dict, cutoff: str, today: str) -> list[tu
             abs(to_int(row.get("close_pric"))),
             to_int(row.get("trde_qty")),
             to_int(row.get("shrts_qty")),        # 당일 공매도 수량
-            to_int(row.get("ovr_shrts_qty")),    # 공매도 잔고 수량
+            to_int(row.get("ovr_shrts_qty")),    # 요청 시작일부터 누적 공매도량(잔고 아님)
             to_float(row.get("trde_wght")),      # 공매도 비중 %
             to_int(row.get("shrts_avg_pric")),   # 공매도 평균가
             to_int(row.get("shrts_trde_prica")), # 공매도 거래대금
@@ -249,7 +253,7 @@ def collect(
         if code in resume_codes or code in deep_codes:
             stats["skipped"] += 1
             continue
-        try:
+        with isolate_failure(stats, stock):
             # 공매도 (ka10014) — independent TR bucket
             ss_resp = api.short_selling.short_selling_trend(
                 stk_cd=code, tm_tp="1", strt_dt=start_dt, end_dt=today
@@ -262,12 +266,6 @@ def collect(
             )
             cb_buffer.extend(_build_cb_records(code, cb_resp, cutoff, today))
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if stats["done"] % _CHUNK_SIZE == 0:
             flush()
@@ -309,14 +307,8 @@ def main() -> int:
         resume_depth=args.resume_depth,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} | 공매도 {stats['ss_rows']:,}행 "
-        f"신용 {stats['cb_rows']:,}행"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(
+        api, con, stats, f"| 공매도 {stats['ss_rows']:,}행 신용 {stats['cb_rows']:,}행")
 
 
 if __name__ == "__main__":

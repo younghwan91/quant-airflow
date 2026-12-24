@@ -18,7 +18,7 @@
   이것만 최근 며칠치 넘긴다 — 종목별 목록 3,700회 대신 몇 회.
 
 대상 = stocks(6자리) ∪ daily_bars_delisted_naver 코드(028 의 폐지 유니버스). 조회한 코드는 backfill_markers 로
-남겨 재실행 때 건너뛴다(자료 유무 무관). 단 408·429·5xx·네트워크 같은 **일시 실패**는 "자료 없음"(404 등)이 아니다 —
+남겨 재실행 때 건너뛴다(자료 유무 무관). 단 408·429·5xx·네트워크 같은 **일시 실패**와 400·403 같은 거부는 "자료 없음"(404)이 아니다 —
 그 종목·리포트는 저장도 마커도 하지 않고 다음 실행이 다시 받으며, 일시 실패 비율이 문턱을 넘으면 exit 1(감사 M-02).
 
 CLI:
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -57,16 +58,37 @@ TRANSIENT_STATUS = (408, 429)  # 4xx 지만 "요청이 틀렸다" 가 아니라 
 MAX_TRANSIENT_RATIO = LIMITS.sweep.max_fail_ratio  # 0.2 — 키움 스윕(kiwoom_cli.sweep_exit_code)과 같은 문턱
 
 
-class NaverTransientError(RuntimeError):
-    """재시도 끝에도 못 받은 일시 실패(408·429·5xx·네트워크·비 JSON 응답).
+#: 주식 종목코드 — 숫자 6자리, 또는 2024년부터 새 상장에 붙는 영숫자 코드(``0009K0``). 영숫자는 끝이 0 인 보통주만
+#: 받는다: 옛 우선주 코드(``02313A``·``45014K``)는 글자로 끝난다. ``isdigit()`` 로 거르던 동안 새 코드 상장 78종목이
+#: 리포트·수급 수집에서 통째로 빠져 있었다(2026-12-24 실측 0건).
+STOCK_CODE = re.compile(r"[0-9]{6}|[0-9][0-9A-Z]{4}0")
 
-    "자료 없음"(404 등 → ``get_json`` 이 ``None``)과 구분하려고 따로 둔다 — 429 를 자료 없음으로 보면
+
+def is_stock_code(code: str | None) -> bool:
+    """``STOCK_CODE`` 모양인가.
+
+    Args:
+        code: 종목코드(``None`` 가능).
+
+    Returns:
+        숫자 6자리이거나 끝이 0 인 영숫자 6자리면 참.
+    """
+    return bool(STOCK_CODE.fullmatch(code or ""))
+
+
+class NaverTransientError(RuntimeError):
+    """못 받은 응답 — 재시도 끝의 일시 실패(408·429·5xx·네트워크·비 JSON)와 거부(404 밖의 4xx).
+
+    "자료 없음"(404 → ``get_json`` 이 ``None``)과 구분하려고 따로 둔다 — 429 를 자료 없음으로 보면
     목표가·의견이 NULL 인 행이 영구 저장되고 백필은 종목에 마커를 찍어 다시 안 받는다(감사 M-02).
     """
 
 
 def get_json(path: str, *, retries: int = 3, timeout: int = 20) -> Any:
-    """GET → JSON. 408·429 밖의 4xx 는 None(자료 없음 — 재시도해도 같다), 일시 실패는 재시도 뒤 예외.
+    """GET → JSON. **404 만** None(자료 없음), 일시 실패는 재시도 뒤 예외, 그 밖의 4xx 는 바로 예외.
+
+    자료 없는 종목·기간은 ``200 []`` 로, 없는 리포트 상세는 404 로 온다(2026-12-24 실측). 400·401·403 은
+    요청이 틀렸거나 막힌 것이라 "자료 없음"이 아니다 — None 으로 넘기면 목표가 NULL 행과 마커로 굳는다.
 
     Args:
         path: ``BASE`` 뒤에 붙일 경로(쿼리 포함).
@@ -74,11 +96,12 @@ def get_json(path: str, *, retries: int = 3, timeout: int = 20) -> Any:
         timeout: 요청 하나의 타임아웃(초).
 
     Returns:
-        파싱된 JSON 값. 408·429 밖의 4xx 면 ``None``.
+        파싱된 JSON 값. 404 면 ``None``.
 
     Raises:
         NaverTransientError: 마지막 시도까지 408·429·5xx·네트워크 오류(``TimeoutError``·
-            ``OSError``·``json.JSONDecodeError`` 포함)일 때. 원래 예외는 ``__cause__``.
+            ``OSError``·``json.JSONDecodeError`` 포함)이거나, 404·408·429 밖의 4xx 일 때(재시도 없이).
+            원래 예외는 ``__cause__``.
     """
     req = urllib.request.Request(BASE + path, headers={"User-Agent": UA})
     for attempt in range(retries):
@@ -86,9 +109,10 @@ def get_json(path: str, *, retries: int = 3, timeout: int = 20) -> Any:
             with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — 고정 호스트
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            if 400 <= e.code < 500 and e.code not in TRANSIENT_STATUS:
+            if e.code == 404:
                 return None
-            if attempt == retries - 1:
+            refused = 400 <= e.code < 500 and e.code not in TRANSIENT_STATUS   # 다시 물어도 같다
+            if refused or attempt == retries - 1:
                 raise NaverTransientError(f"HTTP {e.code} {path}") from e
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as e:
             if attempt == retries - 1:
@@ -286,7 +310,7 @@ def fetch_recent_research(known: set[int], since: str, *, get: Callable[[str], A
         listed += len(items)
         for it in items:
             code = it.get("itemCode") or ""
-            if (it.get("writeDate") or "") < since or int(it["researchId"]) in known or not (len(code) == 6 and code.isdigit()):
+            if (it.get("writeDate") or "") < since or int(it["researchId"]) in known or not is_stock_code(code):
                 continue
             try:
                 detail = get(f"/research/stock/{code}/{it['researchId']}")
@@ -331,7 +355,7 @@ def run_daily(con: Any, *, days: int = 10, sleep: float = 0.2,
 
 
 def universe(con: Any) -> list[str]:
-    """수집 대상 코드 = ``stocks`` ∪ ``daily_bars_delisted_naver`` 중 6자리 숫자.
+    """수집 대상 코드 = ``stocks`` ∪ ``daily_bars_delisted_naver`` 중 주식 코드(``is_stock_code``).
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -341,7 +365,7 @@ def universe(con: Any) -> list[str]:
     """
     listed = [r[0] for r in fetchall(con, "SELECT code FROM stocks")]
     delisted = [r[0] for r in fetchall(con, "SELECT DISTINCT code FROM daily_bars_delisted_naver")]
-    return sorted({c for c in listed + delisted if len(c) == 6 and c.isdigit()})
+    return sorted({c for c in listed + delisted if is_stock_code(c)})
 
 
 def run(con: Any, kind: str, codes: list[str], *, refetch: bool = False, sleep: float = 0.2) -> dict[str, int]:

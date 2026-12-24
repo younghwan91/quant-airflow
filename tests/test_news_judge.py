@@ -1,3 +1,6 @@
+import json
+from datetime import datetime, timedelta, timezone
+
 from collectors.news_judge import (
     EVENT_TYPES, PROMPT_VERSION, SYSTEM_PROMPT, BatchResult, Judgment, build_prompt, build_request, collect,
     parse_judgment,
@@ -121,6 +124,37 @@ def test_parse_judgment_rejects_non_yyyymmdd_first_seen_date():
                 '"first_seen_date": "2026년 9월", "price_impact_likely": false, '
                 '"rationale": ""}')
     assert parse_judgment(response) is None
+
+
+def test_parse_judgment_normalizes_iso_first_seen_date():
+    response = ('{"event_type": "기타", "sentiment_direction": 0, '
+                '"related_codes": [], "is_stale_repeat": true, '
+                '"first_seen_date": "2026-12-03", "price_impact_likely": false, '
+                '"rationale": "", "confidence": 45}')
+    assert parse_judgment(response).first_seen_date == "20261203"
+
+
+def test_prior_context_dates_match_the_requested_format(monkeypatch):
+    # Postgres 는 DATE 를 datetime.date 로 준다 — 그대로 찍으면 모델이 first_seen_date 를 ISO 로 답한다.
+    import datetime as dt
+
+    from collectors import news_judge
+
+    monkeypatch.setattr(news_judge, "fetchall", lambda *a: [(dt.date(2026, 12, 3), "a"), ("20261202", "b")])
+    prior = news_judge._prior_context(None, "005930", "20261127")
+    assert [p["date"] for p in prior] == ["20261203", "20261202"]
+
+
+def test_main_fails_when_many_answers_do_not_parse(monkeypatch, tmp_path):
+    from collectors import news_judge
+
+    base = dict.fromkeys(("target", "api_failures", "batch_errors", "in_flight", *news_judge.USAGE_FIELDS), 0)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr("sys.argv", ["x", "--db", str(tmp_path / "t.db")])
+    monkeypatch.setattr(news_judge, "ClaudeBatchAPI", lambda key: None)
+    for judged, bad, rc in ((18, 45, 1), (429, 27, 0), (1, 2, 0)):   # 12-10 실측 · 평소 · 표본 부족
+        monkeypatch.setattr(news_judge, "collect", lambda *a, j=judged, b=bad, **k: {**base, "judged": j, "parse_failures": b})
+        assert news_judge.main() == rc
 
 
 def test_parse_judgment_rejects_invalid_calendar_date_first_seen():
@@ -303,6 +337,61 @@ def test_collect_records_nothing_when_submit_fails(tmp_path):
     assert con.execute("SELECT count(*) AS n FROM news_judge_batches").fetchone()["n"] == 0
 
 
+class _BrokenBatches(FakeBatchAPI):
+    """``broken`` 에 든 배치는 조회가 터진다."""
+
+    def __init__(self, *broken, **kw):
+        super().__init__(**kw)
+        self.broken = set(broken)
+
+    def ended_at(self, batch_id):
+        if batch_id in self.broken:
+            raise RuntimeError("404 not_found")
+        return super().ended_at(batch_id)
+
+
+def _seed_open_batch(con, batch_id, *, days_ago):
+    at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    con.execute("INSERT INTO news_judge_batches (batch_id, model_id, prompt_version, submitted_at, items) "
+                "VALUES (?, 'claude-haiku-5-5', ?, ?, ?)",
+                (batch_id, PROMPT_VERSION, at, json.dumps([["disclosure", "dart:old", "000660"]])))
+    con.commit()
+
+
+def test_unreadable_old_batch_does_not_stop_new_articles(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_disclosure(con)
+    _seed_open_batch(con, "msgbatch_lost", days_ago=2)
+    sleeps = []
+    api = _BrokenBatches("msgbatch_lost")
+    stats = collect(con, api, model_id="claude-haiku-5-5", today="20260906", poll_timeout_s=1e9,
+                    sleep=sleeps.append)
+
+    assert stats["target"] == 1 and stats["judged"] == 1
+    assert stats["batch_errors"] == 1 and stats["in_flight"] == 1   # main 은 exit 1
+    assert sleeps == []                                              # 안 풀릴 배치를 기다리지 않는다
+    still_open = con.execute("SELECT batch_id FROM news_judge_batches WHERE collected_at IS NULL").fetchall()
+    assert [r["batch_id"] for r in still_open] == ["msgbatch_lost"]  # 보관 기간 안 — 다음 실행이 다시 묻는다
+
+
+def test_batch_past_result_retention_is_closed_once(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_open_batch(con, "msgbatch_expired", days_ago=30)
+    first = _collect(con, _BrokenBatches("msgbatch_expired"))
+    assert first["batch_errors"] == 1 and first["in_flight"] == 0
+    again = _collect(con, _BrokenBatches("msgbatch_expired"))
+    assert again["batch_errors"] == 0
+
+
+def test_transient_poll_error_on_new_batch_is_retried_not_reported(tmp_path):
+    con = connect(tmp_path / "t.db")
+    _seed_disclosure(con)
+    api = _BrokenBatches("msgbatch_0")
+    stats = collect(con, api, model_id="claude-haiku-5-5", today="20260906", poll_timeout_s=1e9,
+                    sleep=lambda s: api.broken.clear())
+    assert stats["judged"] == 1 and stats["batch_errors"] == 0
+
+
 def test_collect_never_judges_old_disclosure_even_without_prior_judgment(tmp_path):
     # C2: 백필 가드. since 하한이 없으면 이 오래된 공시(발행 2026-08-01)도 오늘(2026-09-06)
     # 판단 대상에 잡혀 knowledge_date=오늘로 영구 기록된다.
@@ -315,6 +404,21 @@ def test_collect_never_judges_old_disclosure_even_without_prior_judgment(tmp_pat
     assert api.batches == {}
     assert stats["target"] == 0
     assert con.execute("SELECT count(*) AS n FROM news_judgments").fetchone()["n"] == 0
+
+
+def test_collect_lower_bound_is_kst_midnight(tmp_path, monkeypatch):
+    """오프셋 없는 날짜면 Postgres(세션 UTC)가 09:00 KST 로 읽어 하한 날 공시(00:00 KST)가 통째로 빠진다."""
+    from datetime import datetime, timedelta
+
+    from collectors import news_judge
+
+    seen = []
+    monkeypatch.setattr(news_judge, "_pending_items", lambda con, since: seen.append(since) or [])
+    _collect(connect(tmp_path / "t.db"), FakeBatchAPI())
+
+    (since,) = seen
+    bound = datetime.fromisoformat(since)
+    assert bound.utcoffset() == timedelta(hours=9) and (bound.hour, bound.minute) == (0, 0)
 
 
 def test_claude_batch_api_never_retries_create(monkeypatch):

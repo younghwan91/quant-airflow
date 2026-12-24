@@ -11,6 +11,7 @@ import argparse
 import asyncio
 from datetime import datetime
 
+import pandas as pd
 import pytest
 from krx_fundamentals_client import DartQuotaExceededError, DartScraper, FinancialStatement, ReportType
 
@@ -87,16 +88,42 @@ def test_fetch_rotates_to_next_key_on_daily_limit(monkeypatch):
     assert (ni, rev) == (200.0, 1000.0)  # 키2 데이터 파싱됨
 
 
-def test_fetch_no_rotation_when_single_key_limited(monkeypatch):
-    # 키 하나뿐인데 020이면 로테이션 불가 → all-None 반환(스킵), 무한루프 없음.
+def test_fetch_raises_when_every_key_is_limited(monkeypatch):
+    # 키 하나뿐인데 020이면 로테이션 불가 → 예외. all-None 이면 "안 낸 회사"(013)와 구분이 안 된다.
     async def always_exhausted(self, ticker, year, report_type):
         raise DartQuotaExceededError("한도초과")
 
     monkeypatch.setattr(DartScraper, "fetch_financials", always_exhausted)
     scrapers = {"only": DartScraper(api_key="only")}
     ki = [0]
-    assert _run(_fetch_with_rotation(scrapers, ["only"], ki, "005930", 2023, 1)) == (None,) * 6
+    with pytest.raises(DartQuotaExceededError):
+        _run(_fetch_with_rotation(scrapers, ["only"], ki, "005930", 2023, 1))
     assert ki[0] == 0
+
+
+def test_per_company_run_stops_and_fails_when_quota_runs_out(tmp_path, monkeypatch, capsys):
+    """일한도로 뒤 종목을 못 받았으면 DONE·exit 0 이 아니라 exit 1 — 그 뒤 종목은 묻지도 않는다."""
+    asked = []
+
+    async def corp_codes(self):
+        return {"000010": "1", "000020": "2", "000030": "3"}
+
+    async def fetch(self, ticker, year, report_type):
+        asked.append(ticker)
+        if ticker == "000020":
+            raise DartQuotaExceededError("한도초과")
+        return _stmt(ticker=ticker, net_income=2.0, net_income_prior=1.0)
+
+    monkeypatch.setattr(DartScraper, "load_corp_codes", corp_codes)
+    monkeypatch.setattr(DartScraper, "fetch_financials", fetch)
+    out = tmp_path / "e.csv"
+    args = argparse.Namespace(db_table=False, out=str(out), multi_batch=False, corrections_days=None,
+                              sleep=0, knowledge_date="today")
+    rc = _run(dart_earnings._run(args, ["only"], storage.connect(tmp_path / "t.db"),
+                                 ["000010", "000020", "000030"], [(2023, 1)], "20240101"))
+    assert rc == 1 and asked == ["000010", "000020"]
+    assert "000020 2023Q1 (2/3 종목)" in capsys.readouterr().err
+    assert out.read_text(encoding="utf-8").startswith("000010")
 
 
 def test_write_row_db_upserts_correct_tuple_shape(monkeypatch):
@@ -280,6 +307,25 @@ def test_fetch_multi_no_rotation_when_all_keys_exhausted(monkeypatch):
     assert failure == "020"
 
 
+@pytest.mark.parametrize(("statuses", "stmt", "expected"), [
+    ([], None, dart_earnings.NO_RESPONSE),     # 타임아웃 — 클라이언트가 삼키고 아무 status 도 안 준다
+    (["013"], None, None),                     # 이 배치엔 낸 회사가 없다
+    ([], _stmt(), None),                       # 000 인데 아는 계정이 없다(2016Q3 등 백필에서 흔하다)
+    (["800"], None, "800"),
+])
+def test_fetch_multi_reports_a_silent_batch_as_a_failure(monkeypatch, statuses, stmt, expected):
+    async def fake(self, tickers, year, report_type, on_status=None):
+        for status in statuses:
+            on_status(status, "ctx")
+        return {"005930": stmt, "000660": None}
+
+    monkeypatch.setattr(DartScraper, "fetch_financials_batch", fake)
+    out, failure = _run(_fetch_multi_with_rotation(
+        {"k1": DartScraper(api_key="k1")}, ["k1"], [0], ["005930", "000660"], 2023, 1))
+    assert out == {"005930": (None,) * 6, "000660": (None,) * 6}
+    assert failure == expected
+
+
 def test_collect_all_financials_batched_chunks_by_batch_size_and_skips_done_periods():
     # 4개 종목 중 1개는 done_periods라 배치대상에서 먼저 빠지고, 남은 3개가
     # batch_size=2로 2개 배치(2+1)로 분할돼야 한다. 레주메(완료분 재수집 안 함)도 확인.
@@ -401,17 +447,19 @@ def test_corrected_filing_is_refetched_even_if_already_done(monkeypatch):
 
 
 @pytest.mark.parametrize(("report_nm", "expected"), [
-    ("[기재정정]반기보고서 (2026.06)", "2026Q2"),
-    ("[첨부정정]분기보고서 (2026.03)", "2026Q1"),
-    ("[기재정정]분기보고서 (2026.09)", "2026Q3"),
-    ("[기재정정]사업보고서 (2025.12)", "2025Q4"),
-    ("반기보고서 (2026.06)", None),              # 원본은 정정이 아니다
-    ("[기재정정]분기보고서 (2026.06)", None),     # 3월 결산사의 1분기 — 달력 분기와 안 맞음
-    ("[기재정정]사업보고서 (2026.06)", None),     # 6월 결산사
-    ("[기재정정]증권신고서(지분증권)", None),
+    ("[기재정정]반기보고서 (2026.06)", {"2026Q2"}),
+    ("[첨부정정]분기보고서 (2026.03)", {"2026Q1", "2026Q3"}),   # 12월 결산 1분기 · 6월 결산 3분기(001080)
+    ("[기재정정]분기보고서 (2026.09)", {"2026Q1", "2026Q3"}),   # 6월 결산 1분기(950210) · 12월 결산 3분기
+    ("[기재정정]분기보고서 (2025.12)", {"2025Q1", "2025Q3"}),   # 9월 결산 1분기(003610) · 3월 결산 3분기(021880)
+    ("[기재정정]사업보고서 (2025.12)", {"2025Q4"}),
+    ("[기재정정]사업보고서 (2026.06)", {"2026Q4"}),             # 6월 결산 001080 — DART bsns_year 2026
+    ("[기재정정]반기보고서 (2026.09)", {"2026Q2"}),             # 3월 결산 021880
+    ("반기보고서 (2026.06)", set()),                            # 원본은 정정이 아니다
+    ("[기재정정]증권신고서(지분증권)", set()),
 ])
-def test_corrected_period_from_report_name(report_nm, expected):
-    assert dart_earnings._corrected_period(report_nm) == expected
+def test_corrected_periods_from_report_name(report_nm, expected):
+    """기대값은 2026-12-24 ``fnlttMultiAcnt`` 의 (bsns_year, reprt_code) → ``thstrm_dt`` 실측."""
+    assert dart_earnings._corrected_periods(report_nm) == expected
 
 
 class _Resp:
@@ -518,3 +566,196 @@ def test_known_bad_blocks_scale_shift_codes_from_their_start(tmp_path):
     bad = _known_bad(con, [(2026, 2), (2018, 4), (2023, 3), (2023, 4)])
     assert ("008700", "2026Q2") in bad and ("008700", "2018Q4") not in bad
     assert ("241560", "2023Q4") in bad and ("241560", "2023Q3") not in bad
+
+
+# ── 단위 오류(×1,000) — 적재 전 가드와 정정 재조회 ──────────────────────────────────
+
+
+def _q(ni, rev, oi, *, nip=None, revp=None, oip=None):
+    """(순이익, 전년, 매출, 전년, 영업이익, 전년) — ``earnings`` 값 6개 순서."""
+    return (ni, nip, rev, revp, oi, oip)
+
+
+#: 002880 의 실제 값(2026-12-24).
+_002880 = {
+    "2025Q2": _q(2706577013.0, 152948442879.0, 10277439353.0),
+    "2025Q3": _q(4720977028.0, 159276444091.0, 5977650211.0),
+    "2025Q4": _q(-651589067.0, 633397608367.0, 30205846731.0),
+    "2026Q1": _q(3531766853.0, 189277522855.0, 7288600471.0),
+}
+_002880_Q2 = _q(14468219968.0, 252999996254.0, 13495638433.0, nip=2706577013.0, revp=152948442879.0, oip=10277439353.0)
+
+
+def _times(values, k):
+    return tuple(None if v is None else v * k for v in values)
+
+
+def _judge(values, known, period="2026Q2"):
+    row = ("002880", period, "20260814", "20261012", *values)
+    keep, dropped = dart_earnings.drop_scale_errors([row], {"002880": known})
+    assert len(keep) + len(dropped) == 1
+    return "drop" if dropped else "keep"
+
+
+def test_scale_guard_drops_thousandfold_rows_in_both_directions():
+    assert _judge(_002880_Q2, _002880) == "keep"
+    assert _judge(_times(_002880_Q2, 1000), _002880) == "drop"            # 2026-10-12 에 실제로 들어간 값
+    assert _judge(_times(_002880_Q2, 1e-6), _002880) == "drop"            # 001740 2017Q3 — 백만원 단위
+    # 틀린 판이 최신이어도 맞는 정정은 버리지 않는다
+    assert _judge(_002880_Q2, {**_002880, "2026Q2": _times(_002880_Q2, 1000)}) == "keep"
+
+
+def test_scale_guard_confirms_smaller_jumps_with_the_prior_year_column():
+    """매출이 준 해의 ×1,000 은 중앙값의 500배가 안 된다 — 전년 동기 열이 작년 행의 정확히 1,000배면 버린다."""
+    shrunk = _q(-386456826000.0, 12143634010000.0, -2207842650000.0, nip=2706577013000.0, revp=152948442879000.0,
+                oip=10277439353000.0)
+    assert _judge(shrunk, _002880) == "drop"
+    unconfirmed = _q(-386456826000.0, 12143634010000.0, -2207842650000.0, nip=2706577013.0, revp=152948442879.0,
+                     oip=10277439353.0)
+    assert _judge(unconfirmed, _002880) == "keep"
+
+
+def test_scale_guard_keeps_real_jumps():
+    bio = {f"2025Q{q}": _q(-5e9 + q, 2e6 + q, -4.8e9 + q) for q in (1, 2, 3, 4)}
+    assert _judge(_q(41_000_000_000.0, 50_000_000_000.0, 40_000_000_000.0), bio) == "keep"   # 첫 기술료 — 매출만 25,000배
+    assert _judge(_q(-5_100_000_000.0, 0.0, -4_900_000_000.0), bio) == "keep"                # 매출 0
+    spac = {f"2025Q{q}": _q(9e6 + q, None, -4e6 + q) for q in (1, 2, 3, 4)}
+    assert _judge(_q(9_000_000_000.0, 80_000_000_000.0, 7_000_000_000.0), spac) == "keep"    # 스팩 합병
+    assert _judge(_q(738_587.0, None, -11_829.0), {p: _q(4e9, None, 3e9) for p in bio}) == "keep"   # 매출 없는 작은 분기
+    assert _judge(_times(_002880_Q2, 1000), dict(list(_002880.items())[:2])) == "keep"      # 견줄 분기가 둘뿐 — 모른다
+
+
+def test_scale_guard_uses_the_same_batch_for_a_new_company():
+    """DB 에 행이 없는 신규 종목의 과거 백필 — 같은 묶음의 다른 분기가 기준이 된다."""
+    rows = [("002880", p, "20260101", "20260101", *v) for p, v in _002880.items()]
+    bad = ("002880", "2026Q2", "20260814", "20260814", *_times(_002880_Q2, 1000))
+    keep, dropped = dart_earnings.drop_scale_errors([*rows, bad], {})
+    assert keep == rows and [r for r, _ in dropped] == [bad]
+
+
+def _run_batched(monkeypatch, path, *, statements, periods=((2026, 2),), done=(), corrected=(), today="20261224",
+                 knowledge_date="today"):
+    """``--db-table --multi-batch --corrections-days 45`` 를 sqlite 로 끝까지 돌린다 — ``(종료 코드, 물어본 (종목, 연도, 종류))``.
+
+    바꿔 끼우는 것은 네트워크와 psycopg2 전용(pyformat) 조회 하나뿐이다. ``statements``: ``{(종목, 연도, 종류): 값 6개}``,
+    없는 조합은 DART 처럼 013. ``corrected``: ``list.json`` 이 줄 ``(종목, 보고서명)``.
+    """
+    asked = []
+    codes = sorted({code for code, *_ in statements} | {code for code, _ in done})
+
+    async def corp_codes(self):
+        return {code: code for code in codes}
+
+    async def batch(self, tickers, year, report_type, on_status=None):
+        asked.extend((t, year, report_type) for t in tickers)
+        out = {}
+        for t in tickers:
+            v = statements.get((t, year, report_type))
+            out[t] = v and _stmt(ticker=t, year=year, report_type=report_type, net_income=v[0], net_income_prior=v[1],
+                                 revenue=v[2], revenue_prior=v[3], operating_income=v[4], operating_income_prior=v[5])
+        if not any(out.values()):
+            on_status("013", "ctx")
+        return out
+
+    async def fetch(self, url, params=None, **kw):
+        assert url.endswith("/list.json")
+        return _Resp(_list_page([{"stock_code": c, "report_nm": nm} for c, nm in corrected]))
+
+    monkeypatch.setattr(DartScraper, "load_corp_codes", corp_codes)
+    monkeypatch.setattr(DartScraper, "fetch_financials_batch", batch)
+    monkeypatch.setattr(DartScraper, "fetch", fetch)
+    monkeypatch.setattr(dart_earnings.pd, "read_sql_query",
+                        lambda sql, con, params=None: pd.DataFrame(list(done), columns=["code", "period"]))
+    args = argparse.Namespace(db_table=True, out=None, multi_batch=True, corrections_days=45, sleep=0,
+                              knowledge_date=knowledge_date)
+    rc = _run(dart_earnings._run(args, ["k1"], storage.connect(path), codes, list(periods), today))
+    return rc, asked
+
+
+def _stored(path, code):
+    con = storage.connect(path)
+    rows = con.execute("SELECT period, knowledge_date, revenue FROM earnings WHERE code=? ORDER BY 1, 2", (code,)).fetchall()
+    con.close()
+    return [tuple(r) for r in rows]
+
+
+def test_avail_run_uses_the_stored_year_ends(tmp_path, monkeypatch):
+    """``--knowledge-date avail`` 이 결산월 표를 실제로 넘기는가 — 6월 결산사의 2019Q1(7~9월)에 05-15 를 찍지 않는다."""
+    path = tmp_path / "t.db"
+    con = storage.connect(path)
+    storage.insert_earnings_disclosures(con, [
+        (code, p, "periodic", "2020-01-01", f"{code}{p}", "보고서") for code, periods in {
+            "000030": ("2018Q4", "2019Q2"),
+            "033250": ("2019Q1", "2019Q3", "2020Q1", "2020Q3", "2020Q4", "2021Q1"),   # 2020Q4 부터 12월 결산
+        }.items() for p in periods])
+    con.close()
+    figures = _q(1.0, 100.0, 5.0)
+    rc, _ = _run_batched(monkeypatch, path, knowledge_date="avail", periods=((2019, 1), (2021, 1)), statements={
+        ("000030", 2019, ReportType.Q1): figures,
+        ("033250", 2019, ReportType.Q1): figures, ("033250", 2021, ReportType.Q1): figures})
+    assert rc == 0
+    assert _stored(path, "000030") == [("2019Q1", "20190515", 100.0)]
+    assert _stored(path, "033250") == [("2019Q1", "20261224", 100.0), ("2021Q1", "20210515", 100.0)]
+
+
+def test_corrected_filing_does_not_cancel_the_known_bad_block(tmp_path, monkeypatch, capsys):
+    """008700 2026Q2 는 legacy 로 옮긴 천 원 단위 행인데 09-29 기재정정으로 2026-10-12 에 다시 들어왔다(N-3)."""
+    path = tmp_path / "t.db"
+    rc, asked = _run_batched(
+        monkeypatch, path, done=[("226590", "2026Q2")],
+        statements={("008700", 2026, ReportType.HALF): _q(1466223.0, 45462488.0, 1130847.0),
+                    ("226590", 2026, ReportType.HALF): _q(1.0, 3.0, 5.0)},
+        corrected=[("008700", "[기재정정]반기보고서 (2026.06)"), ("226590", "[기재정정]반기보고서 (2026.06)")])
+    assert rc == 0
+    assert asked == [("226590", 2026, ReportType.HALF)]
+    assert _stored(path, "008700") == []
+    assert "008700/2026Q2" in capsys.readouterr().out   # 정정이 단위를 바로잡았을 수도 있다 — 조용히 버리지 않는다
+
+
+def test_corrected_filing_with_wrong_unit_is_not_stored(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    con = storage.connect(path)
+    storage.upsert_earnings(con, [("002880", p, "20260814", "20260814", *v)
+                                  for p, v in {**_002880, "2026Q2": _002880_Q2}.items()])
+    con.close()
+    rc, _ = _run_batched(monkeypatch, path, done=[("002880", "2026Q2")],
+                         statements={("002880", 2026, ReportType.HALF): _times(_002880_Q2, 1000)},
+                         corrected=[("002880", "[기재정정]반기보고서 (2026.06)")])
+    assert rc == 0
+    assert [r for r in _stored(path, "002880") if r[0] == "2026Q2"] == [("2026Q2", "20260814", 252999996254.0)]
+    assert "002880 2026Q2" in capsys.readouterr().out
+
+
+def test_correction_of_an_old_quarter_is_fetched_and_versioned_today(tmp_path, monkeypatch):
+    """최근 2분기 밖의 정정(사업보고서 2025.12 를 가을에 고침)도 그 종목·분기만 다시 받아 오늘 날짜 새 판으로 쌓는다."""
+    path = tmp_path / "t.db"
+    con = storage.connect(path)
+    storage.upsert_earnings(con, [("000020", "2025Q4", "20260331", "20260331", *_q(1.0, 100.0, 5.0)),
+                                  ("000030", "2025Q4", "20260331", "20260331", *_q(1.0, 100.0, 5.0))])
+    con.close()
+    rc, asked = _run_batched(
+        monkeypatch, path, done=[("000020", "2026Q2"), ("000030", "2026Q2")],
+        statements={("000020", 2025, ReportType.ANNUAL): _q(1.0, 120.0, 5.0),
+                    ("000030", 2025, ReportType.ANNUAL): _q(9.0, 900.0, 9.0),
+                    ("008700", 2020, ReportType.ANNUAL): _q(1.0, 2.0, 3.0)},
+        corrected=[("000020", "[기재정정]사업보고서 (2025.12)"), ("999999", "[기재정정]사업보고서 (2025.12)"),
+                   ("008700", "[기재정정]사업보고서 (2020.12)"), ("000030", "[기재정정]사업보고서 (2015.12)")])
+    assert rc == 0
+    assert asked == [("000020", 2025, ReportType.ANNUAL)]   # 008700 은 단위 오류 차단, 2015 는 범위 밖
+    assert _stored(path, "000020") == [("2025Q4", "20260331", 100.0), ("2025Q4", "20261224", 120.0)]
+    assert _stored(path, "000030") == [("2025Q4", "20260331", 100.0)]
+
+
+def test_old_corrections_are_capped_newest_first_and_the_rest_is_a_failure(tmp_path, monkeypatch, capsys):
+    pairs = {(f"{i:06d}", "2024Q4") for i in range(150)} | {("000001", "2020Q1"), ("000001", "2025Q4")}
+    kept, over = dart_earnings._cap_corrections(pairs, 2)
+    assert over == 51 and ("000001", "2025Q4") in kept and ("000001", "2020Q1") not in kept
+    assert dart_earnings._cap_corrections(pairs, 4) == (pairs, 0)
+
+    monkeypatch.setattr(dart_earnings, "MAX_CORRECTION_CALLS", 1)
+    rc, asked = _run_batched(
+        monkeypatch, tmp_path / "t.db", done=[("000020", "2026Q2")],
+        statements={("000020", 2025, ReportType.ANNUAL): _q(1.0, 120.0, 5.0)},
+        corrected=[("000020", "[기재정정]사업보고서 (2025.12)"), ("000020", "[기재정정]사업보고서 (2024.12)")])
+    assert asked == [("000020", 2025, ReportType.ANNUAL)]
+    assert rc == 1 and "이전 분기 정정" in capsys.readouterr().err

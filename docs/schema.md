@@ -17,11 +17,11 @@
 | `naver_investor_trend` | 네이버 m.stock 일별 **외국인 보유율(%)·외국인/기관/개인 순매수(주)**·원 종가·거래량(032, `naver_mstock trend`) — 2008-01~, 폐지 종목 포함(백필 전용, 매일 수집 아님). 순매수는 네이버 정의(합 0 맞춤)라 `supply_demand` 키움 값과 다르다. 옛 구간 개인은 NULL |
 | `naver_research_reports` | 네이버 증권사 리포트 1건 1행 — 날짜·증권사·제목·의견·목표가(032, `naver_mstock research`). `write_date` 는 날짜만(시각 없음 → as-of 는 다음 거래일). `price_at_write` = 작성일 **전 거래일 종가**(2020~). `prev_goal_price` 는 **항상 NULL** — 원천 `prevGoalPrice` 가 직전 목표가가 아니라 전 거래일 종가라 버린다(035); 직전 목표가는 같은 (code, broker) 의 이전 날짜 리포트에서. `broker` 는 네이버 라벨이라 게시 당시 이름과 지금 이름이 섞여 있다(현대차증권·DB금융투자·신한투자증권·하나증권은 옛 시기도 지금 이름). 대형사(삼성 2023-06~·NH·KB) 리포트는 거의 없다. `research_id` 는 네이버 게시 순번(날짜와 0.4% 어긋남, 같은 날 안의 순서는 발간 시각이 아니다). 매일 05:40 `daily_naver_research` 가 최근 10일 증분. EPS 컨센서스 이력은 무료 원천이 없어 없다 |
 | `program_trading` | 키움 ka90013 종목별 일별 **프로그램 매매 합계**(033) — 매수·매도·순매수 금액(백만원)·수량(주). 차익·비차익 분리는 TR 에 없다. 2016-09~ 백필(`flow_history --what program`), **상장 생존 종목만**(폐지 코드는 키움이 빈 응답) |
-| `daily_bars_adj_v2` | **원주가 × 이벤트 누적계수** 수정 일봉(029·030, `collectors/adjusted_v2.py`) — `daily_bars_raw` × `corporate_actions`(`upd_rt`≠0 전부 + 키움이 빠뜨린 날은 `daily_bars`÷원주가 비율 계단으로 추정 159건 — 2016-09 이전은 `daily_bars_listed_naver` 기준), 2026-09-14~ OHLCV 는 분봉 09:00~15:32(KRX 정규장 — 일봉 종가는 KRX 애프터마켓 20:00 까지의 통합값), 폐지 종목은 `daily_bars_delisted_naver` 수정가격 그대로. `raw_close` = 그날 KRX 원 종가(시총용, 폐지는 NULL), `factor`, `close_src`(kiwoom_raw·minute_krx·halted(09-14~ 거래정지일, 일봉 그대로)·naver_adj·no_krx_source·minute_basis_mismatch·pre_listing(KRX 상장 전 K-OTC·프리보드 시세, 8종목) — 뒤 셋은 OHLCV NULL). 합격 검사 4종(swing-it 87955ba) 결과는 030 머리말. 2007-11-22~(038 — 2016 이전은 네이버 수정주가 기준으로 빠진 이벤트를 추정(037), 거래정지 뒤 재개일 점프 ~50·폐지 정리매매 밖 81 은 남는다 → 정지 뒤 첫날 수익률은 버린다; 옛 2016-09~ 판은 `daily_bars_adj_v2_2016` 보관), 아직 매일 갱신하지 않는다(재계산은 `python -m collectors.adjusted_v2`) |
+| `daily_bars_adj_v2` | **원주가 × 이벤트 누적계수** 수정 일봉(029·030, `collectors/adjusted_v2.py`) — `daily_bars_raw` × `corporate_actions`(`upd_rt`≠0 전부 + 키움이 빠뜨린 날은 `daily_bars`÷원주가 비율 계단으로 추정 159건 — 2016-09 이전은 `daily_bars_listed_naver` 기준), 2026-09-14~ OHLCV 는 분봉 09:00~15:32(마감 지연일은 16:32 까지, KRX 정규장 — 일봉 종가는 KRX 애프터마켓 20:00 까지의 통합값), 폐지 종목은 `daily_bars_delisted_naver` 수정가격 그대로. `raw_close` = 그날 KRX 원 종가(시총용, 폐지는 NULL), `factor`, `close_src`(kiwoom_raw·minute_krx·halted(09-14~ 거래정지일, 일봉 그대로)·naver_adj·no_krx_source·minute_basis_mismatch·pre_listing(KRX 상장 전 K-OTC·프리보드 시세, 8종목) — 뒤 셋은 OHLCV NULL). 합격 검사 4종(swing-it 87955ba) 결과는 030 머리말. 2007-11-22~(038 — 2016 이전은 네이버 수정주가 기준으로 빠진 이벤트를 추정(037), 거래정지 뒤 재개일 점프 ~50·폐지 정리매매 밖 81 은 남는다 → 정지 뒤 첫날 수익률은 버린다; 옛 2016-09~ 판은 `daily_bars_adj_v2_2016` 보관), 아직 매일 갱신하지 않는다(재계산은 `python -m collectors.adjusted_v2`) |
 | `daily_bars_listed_naver` | 상장 종목 네이버 **수정**주가 2007-11~2016-09(037, `collectors/listed_naver_ref.py`) — `adjusted_v2.infer_events` 가 `daily_bars`(키움 수정주가, 2016-09~) 없는 구간에서 빠진 이벤트를 찾는 기준. 수익률·시총 원천으로 읽지 않는다 |
 | `daily_bars_adjusted` | 액면분할 백조정 일봉. 평일 `daily_price_adjust` + 토요일 `weekly_price_adjust` 가 **전량 재계산**한다(back-adjust 는 종목별 전체 이력을 봐야 해서 증분이 불가능하다 — 실측 6분 23초 / 피크 RSS 5.2GB). `source` 는 `daily_bars` 에서 전파. `daily_bars` 를 그대로 조정하므로 **2026-09-14~ 고가·저가·종가·거래량은 KRX 애프터마켓 포함 통합값, 시가만 정규장**(아래 [애프터마켓](#2026-09-14-krx-애프터마켓--일봉수급은-정규장-값이-아니다)) |
 | `supply_demand` | 투자자별 순매매 **수량(주)** — 금액이 아니다(`amt_qty_tp="2"`). `flu_rt` 는 **키움이 준 등락률 × 100(bp)**: 175 = +1.75%. 기준가는 애프터마켓 뒤에도 **전일 정규장 종가**다 — `close/(1+flu_rt/1e4)` 를 틱 반올림하면 전일 정규장 종가(분봉 15:30)와 같다 — `regular_close` 뷰가 이것이다(09-14 이후 99.97%, 005930 10-07: close 269,000 · flu_rt −110 → 272,000 = 10-06 15:30 봉, 통합 종가는 273,000). 2026-09-15 무렵부터 `flu_rt` 가 종가 대비 수익률과 어긋나는 것은 `close` 가 애프터마켓 포함 통합값으로 바뀌었기 때문이다(전에 여기 적었던 "기준가가 바뀌었다"는 오진). 그래서 `flu_rt` 를 수익률로 쓰지 않는다 — 수익률은 `daily_bars_adjusted` 에서. `close`·`acc_trde_qty` 는 **2026-09-14~ 고가·저가·종가·거래량은 KRX 애프터마켓 포함 통합값, 시가만 정규장**(아래 [애프터마켓](#2026-09-14-krx-애프터마켓--일봉수급은-정규장-값이-아니다)). `natn`(국가)은 실측상 늘 0. `source`='kiwoom'(전체) / 'naver'(폐지 부분 백필 — 기관·외국인만, 개인·기관세부는 NULL → **지표마다 유니버스가 달라진다**) |
-| `short_selling` | 공매도 추이(수량·잔고·비율·평균가). 매일 수집은 2024-05~, 그 앞 2016-09~ 는 `flow_history --what short` 백필 — **백필 구간은 상장 생존 종목만**(키움이 폐지 코드에 빈 응답, 2026-10 기준 상장 종목) |
+| `short_selling` | 공매도 추이(수량·비율·평균가). **`short_balance` 는 잔고가 아니다** — 키움 `ovr_shrts_qty` = 요청 시작일부터 누적한 공매도량이라 수집 창이 바뀌면 값이 되돌아간다(005930 2026-11-06 2,721,938 → 11-09 208,807 = 그날 `short_qty`). 쓰지 않는다(ka10014 에 잔고 필드는 없다). 매일 수집은 2024-05~, 그 앞 2016-09~ 는 `flow_history --what short` 백필 — **백필 구간은 상장 생존 종목만**(키움이 폐지 코드에 빈 응답, 2026-10 기준 상장 종목) |
 | `credit_balance` | 신용잔고(신규·상환·잔고·비율). 매일 수집은 2026-02~, 그 앞 2016-09~ 는 `flow_history --what credit` 백필(ka10013 `dt`=기준일) — **백필 구간은 상장 생존 종목만** |
 | `sector_index` | 업종지수 OHLCV |
 | `shares_outstanding_history` | 상장주식수 이력(point-in-time 시총 계산용). `source` 가 kiwoom(주간 스냅샷)/krx(중단)/dart(과거 백필)를 구분. 키움은 현재 스냅샷만 주므로 **2016~2025 구간은 DART `--listed` 백필로 채운다**. `knowledge_date`: dart 는 **마지막 정정본** 접수일이라 늦다(첫 공시는 아래 표), 키움은 2026-11-02 뒤 행만 `date` 와 같고 앞은 NULL — **`coalesce(knowledge_date, date)` 로 읽는다**(`knowledge_date <= x` 는 키움 행을 통째로 뺀다). 빈 해는 `backfill_markers` `dart_shares_013:<연도>` = DART 에 보고서 없음(013)일 때만 |
@@ -88,7 +88,8 @@ T-1·T 분봉이 위 세션(애프터마켓은 지연 체결 여유로 20:10 까
 (등락률 ±30% 안, 기준가 = 전일 원 종가) 조정주가 비가 `daily_bars_raw` 원주가 비와 20% 넘게 다른 칸, 그리고 알려진 이음매 카나리아 네 칸
 (025620·258830 2021-07-29, 001380 2025-03-26, 052670 2026-02-09). 2016-09~2026-10 실측 172칸(수집 이음매·`price_adjust` 가 지운 상하한가, 지금도 생긴다 — 117670 2026-10-06)이라
 2026-11-02 swing-it `price_adjust` 수정(PR #12) 배포 뒤로는 **실패**다(`ADJUSTED_STRICT` = True — 그 전 `[WARN]` 시절과 옛 표 보존본 `legacy.daily_bars_adjusted_pre_seamfix_20261102` 는 `collectors/data_checks.py` 모듈 docstring 5). 폐지 종목(원주가 없음)은 건너뛴다.
-실패 줄은 원인을 머리에 단다(`[FAIL:접속 실패]` 종료 3 / `표본 부족`·`항등식 불일치`·`세션 이탈`·`카나리아`·`조정주가 이음매`·`조정주가 카나리아` 종료 1).
+실패 줄은 원인을 머리에 단다(`[FAIL:접속 실패]` 종료 3 / `표본 부족`·`항등식 불일치`·`세션 이탈`·`카나리아`·`조정주가 이음매`·`조정주가 카나리아`·`수급 미확정` 종료 1).
+`수급 미확정` 은 T 의 `supply_demand` 행이 없거나 종가·거래량이 `daily_bars` 와 다른 종목이 5% 를 넘은 것이다 — 06:30 재수집이 수급을 못 받아 16:00 잠정치가 남았다.
 06:30 에 T 의 애프터마켓 봉은 ~13% 만 적재돼 있어(scalp-it 15:45 수집, 다음 거래일 런이 채운다) T 의 세션 검사는 애프터마켓 쪽 새 세션을
 놓칠 수 있다 — 그래서 다 적재된 T-1 도 본다.
 
@@ -138,8 +139,11 @@ T-1·T 분봉이 위 세션(애프터마켓은 지연 체결 여유로 20:10 까
   `earnings.netinc_prior`(fnlttMultiAcnt `frmtrm_amount`)와 같은 뜻: Q1~Q3 전년 같은 분기 3개월, Q4 전년 연간. 3개월 비교 열이
   없거나(누적만) 그 분기 값이 차분이면 NULL, 사정은 `prior_basis_note`. 당기 적재 뒤 `dart_doc_run reparse-prior --update`
   (캐시 원문만, DART 호출 0)로 채운다. 2016 겹침 `earnings.netinc_prior` 대조 98.3%(대조 가능한 분모).
-- **비12월 결산 미지원**: 3·6월 결산사는 넣지 않는다(달력분기 라벨이 회계분기와 어긋난다). `earnings` 는 이들을 회계분기
-  그대로 달력 라벨로 담고 있어 두 표를 이으면 그 종목은 이음매가 생긴다. 증권·보험사는 2013 까지 3월 결산이라 빠진다.
+- **비12월 결산 미지원**: 3·6월 결산사는 넣지 않는다(달력분기 라벨이 회계분기와 어긋난다). `earnings` 는 이들을 DART 라벨
+  그대로 담고 있어 두 표를 이으면 그 종목은 이음매가 생긴다. **`earnings.period` 의 라벨** = 연도는 보고서 기준월의 연도, 분기는
+  회계연도 안의 순서다(2026-12-24 `fnlttMultiAcnt` 의 `thstrm_dt` 로 확인): 6월 결산 001080 의 `2026Q3` = 2026년 1~3월,
+  `2026Q4` = 2025-07~2026-06, `2026Q1` = 2026년 7~9월 — **라벨 순서가 시간 순서가 아니다.** `avail_date` 는 12월 결산
+  마감일이라 이들(45종목, 그리고 12월로 바꾸기 전의 14종목)에선 맞지 않는다. 판정은 `dart_earnings._december_year_ends`. 증권·보험사는 2013 까지 3월 결산이라 빠진다.
 - **2008(K-GAAP) 기준 혼합**: 2010 까지 분기보고서는 별도만, 사업보고서(Q4)만 연결이다(분기 연결 의무 없음). 한 해 안에서
   Q1~Q3 `basis='ofs'`, Q4 `'cfs'` 가 섞인다 — 시계열로 쓸 때 `basis` 를 같이 본다(같은 기준 열 `ofs_*` 는 연간까지 이어진다).
   2011 K-IFRS 부터 분기도 연결.

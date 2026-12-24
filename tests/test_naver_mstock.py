@@ -92,6 +92,18 @@ def test_fetch_recent_research_pages_until_since_and_skips_known():
     assert 9 not in ids and 8 in ids and 7 in ids and 6 not in ids and 5 not in ids and len(ids) == 100
 
 
+def test_alphanumeric_codes_are_collected(tmp_path):
+    """2024년부터 새 상장은 ``0009K0`` 꼴이다 — ``isdigit()`` 로 거르면 리포트·수급에서 통째로 빠진다."""
+    out, _, _ = nm.fetch_recent_research(set(), "2026-10-01", get=lambda path: (
+        [_company(1, "2026-10-12", code="0009K0"), _company(2, "2026-10-12", code="02313A")]
+        if path.startswith("/research/company") else None), sleep=0)
+    assert [r[1] for r in out] == ["0009K0"]   # 글자로 끝나는 것은 옛 우선주 코드다
+
+    con = connect(tmp_path / "t.db")
+    con.executemany("INSERT INTO stocks (code, name) VALUES (?, ?)", [("005930", "a"), ("0009K0", "b")])
+    assert nm.universe(con) == ["0009K0", "005930"]
+
+
 def test_run_daily_raises_on_empty_list_and_upserts(tmp_path):
     import pytest
     con = connect(tmp_path / "t.db")
@@ -136,6 +148,22 @@ def test_get_json_retries_429_and_5xx_then_raises_transient_but_404_is_none(monk
 
     monkeypatch.setattr(nm.urllib.request, "urlopen", not_found)
     assert nm.get_json("/x", retries=3) is None and calls == [404]   # 진짜 자료 없음은 그대로 None, 재시도 없음
+
+
+def test_get_json_treats_refusal_as_failure_not_as_missing_data(monkeypatch):
+    """400·401·403 을 None 으로 넘기면 목표가 NULL 행·마커로 굳는다 — 재시도 없이 바로 예외."""
+    import pytest
+    for code in (400, 401, 403):
+        calls = []
+
+        def refuse(req, timeout, code=code, calls=calls):
+            calls.append(code)
+            raise _http_error(code)
+
+        monkeypatch.setattr(nm.urllib.request, "urlopen", refuse)
+        with pytest.raises(nm.NaverTransientError, match=str(code)):
+            nm.get_json("/x", retries=3)
+        assert len(calls) == 1
 
 
 def _transient_for(*ids):

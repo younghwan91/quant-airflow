@@ -85,6 +85,8 @@ The DB command above starts a volume that already contains data. When provisioni
 
 See the [full DAG schedule and table list](docs/guide.en.md#what-it-collects) in the guide.
 
+Financial statements are handled by [fin-checkup](https://github.com/younghwan91/fin-checkup) — an MCP server that reads 17 financial ratios with their formulas, no DART API key needed.
+
 ## Caveats
 
 - **Provisional vs. finalized values**: Values fetched at 16:00 KST are provisional. Early the next morning, `daily_finalize` overwrites them with finalized data and rebuilds adjusted prices.

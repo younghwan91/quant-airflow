@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 
+import httpx
 import pytest
 
 from collectors import naver_consensus, storage
@@ -94,19 +95,32 @@ def test_covered_days_zero_keeps_the_old_behaviour():
 # ------------------------------------------------- 동시성 제한(_fetch_both)
 
 
+CONSENSUS = {"consensusInfo": {"priceTargetMean": "1", "recommMean": "2", "createDate": "2026-08-21"}}
+ESTIMATE = {"financeInfo": {
+    "trTitleList": [{"isConsensus": "N", "key": "202512"}, {"isConsensus": "Y", "key": "202612"}],
+    "rowList": [{"title": "EPS", "columns": {"202612": {"value": "3"}, "202512": {"value": "4"}}}]}}
+
+
 class _FakeScraper:
-    """NaverConsensusScraper를 흉내내는 페이크 — 실제 HTTP 없이 반환값만 조립한다."""
+    """NaverConsensusScraper 대역 — ``fetch(url)`` 만 흉내낸다. ``answers[(code, 끝 경로)]`` 가 정수면 그 HTTP 오류."""
+
+    base_url = "https://naver.test"
+    answers: dict[tuple[str, str], object] = {}
 
     def __init__(self):
         self.calls: list[str] = []
 
-    async def fetch_consensus(self, code: str):
-        self.calls.append(f"consensus:{code}")
-        return (1.0, 2.0, "2026-08-21")
+    async def fetch(self, url: str):
+        code, path = url.removeprefix(f"{self.base_url}/stock/").split("/", 1)
+        self.calls.append(f"{path}:{code}")
+        answer = self.answers.get((code, path), CONSENSUS if path == "integration" else ESTIMATE)
+        request = httpx.Request("GET", url)
+        if isinstance(answer, int):
+            raise httpx.HTTPStatusError(str(answer), request=request, response=httpx.Response(answer, request=request))
+        return httpx.Response(200, json=answer, request=request)
 
-    async def fetch_estimate(self, code: str):
-        self.calls.append(f"estimate:{code}")
-        return (3.0, 4.0, 2026)
+    async def close(self):
+        pass
 
 
 def test_fetch_both_returns_combined_tuple():
@@ -114,7 +128,17 @@ def test_fetch_both_returns_combined_tuple():
     sem = asyncio.Semaphore(4)
     result = _run(_fetch_both(scraper, sem, "005930"))
     assert result == ("005930", 1.0, 2.0, "2026-08-21", 3.0, 4.0, 2026)
-    assert scraper.calls == ["consensus:005930", "estimate:005930"]
+    assert scraper.calls == ["integration:005930", "finance/annual:005930"]
+
+
+@pytest.mark.parametrize("status, expected", [
+    (409, ("005930", None, None, None, 3.0, 4.0, 2026)),   # 상폐 종목 — 페이지가 없다
+    (429, None),                                           # 못 받았다 — "컨센서스 없음"으로 적재하지 않는다
+    (500, None),
+])
+def test_fetch_both_tells_no_page_from_failure(monkeypatch, status, expected):
+    monkeypatch.setattr(_FakeScraper, "answers", {("005930", "integration"): status})
+    assert _run(_fetch_both(_FakeScraper(), asyncio.Semaphore(1), "005930")) == expected
 
 
 def test_fetch_both_respects_semaphore_concurrency_limit():
@@ -123,8 +147,8 @@ def test_fetch_both_respects_semaphore_concurrency_limit():
     current = 0
     lock = asyncio.Lock()
 
-    class _SlowScraper:
-        async def fetch_consensus(self, code: str):
+    class _SlowScraper(_FakeScraper):
+        async def fetch(self, url: str):
             nonlocal max_seen, current
             async with lock:
                 current += 1
@@ -132,10 +156,7 @@ def test_fetch_both_respects_semaphore_concurrency_limit():
             await asyncio.sleep(0.01)
             async with lock:
                 current -= 1
-            return (1.0, None, None)
-
-        async def fetch_estimate(self, code: str):
-            return (None, None, None)
+            return await super().fetch(url)
 
     async def _go():
         scraper = _SlowScraper()
@@ -161,17 +182,11 @@ def test_exit_code(pending, written, already_today, expected):
         pending=pending, written=written, already_today=already_today) == expected
 
 
-class _EmptyScraper:
+class _EmptyScraper(_FakeScraper):
     """네이버가 전 종목에 빈 응답 — 세 필드가 전부 None."""
 
-    async def fetch_consensus(self, code):
-        return (None, None, None)
-
-    async def fetch_estimate(self, code):
-        return (None, None, None)
-
-    async def close(self):
-        pass
+    async def fetch(self, url):
+        return httpx.Response(200, json={}, request=httpx.Request("GET", url))
 
 
 def _seed_codes(db, *codes):
@@ -203,3 +218,14 @@ def test_same_day_rerun_with_only_empty_leftovers_stays_0(tmp_path, monkeypatch)
     monkeypatch.setattr(naver_consensus, "NaverConsensusScraper", _EmptyScraper)
 
     assert _run(naver_consensus._run(_csv_args(db, out))) == 0
+
+
+def test_run_returns_1_when_many_codes_fail_but_keeps_the_rest(tmp_path, monkeypatch):
+    """일부만 429 여도 0행이 아니라 초록불이었다 — 받은 것은 적재하고, 못 받은 비율이 문턱을 넘으면 실패."""
+    db, out = tmp_path / "t.db", tmp_path / "c.csv"
+    _seed_codes(db, "005930", "000660")
+    monkeypatch.setattr(_FakeScraper, "answers", {("000660", "finance/annual"): 429})
+    monkeypatch.setattr(naver_consensus, "NaverConsensusScraper", _FakeScraper)
+
+    assert _run(naver_consensus._run(_csv_args(db, out))) == 1
+    assert [line.split(",")[1] for line in out.read_text(encoding="utf-8").splitlines()] == ["005930"]

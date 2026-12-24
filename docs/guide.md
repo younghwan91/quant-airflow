@@ -181,7 +181,8 @@ quant-airflow/
    docker exec quant-airflow-airflow-scheduler-1 airflow dags list-import-errors
    docker exec quant-airflow-airflow-scheduler-1 airflow dags trigger <dag_id>
    tail -40 ~/logs/quant-airflow/daily_health_check.log
-   tail ~/logs/quant-airflow/alerts.log   # ALERT_WEBHOOK_URL 이 비어 있으면 알림은 여기에만 쌓입니다
+   tail ~/logs/quant-airflow/alerts.log   # ALERT_WEBHOOK_URL 이 비어 있으면 호스트 알림은 여기에,
+   tail logs/alerts.log                   # 태스크 실패 알림은 여기에만 쌓입니다
    ```
 
 6. **개발**: `ruff check collectors/ dags/ tests/ scripts/`(0.14.0, CI 와 같은 버전)와 `python -m pytest -q`. 테스트는 sqlite·mock 경로라 Postgres 전용 동작(`ON CONFLICT`, 플레이스홀더, date 타입)은 잡지 못합니다.

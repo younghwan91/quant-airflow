@@ -106,7 +106,7 @@ $V/python -m pytest -q
 
 ## 7. 운영 체크아웃이 곧 운영 코드다
 - `~/git/quant-airflow` 작업 트리를 Airflow 가 bind-mount 한다(`dags/`·`collectors/`·`scripts/`). 크론 줄도
-  이 절대경로를 부른다. **거기서 브랜치 전환·미커밋 편집을 하지 않는다** — 작업은 `~/git/.harness-wt/` 아래 워크트리에서
+  이 절대경로를 부른다. **거기서 브랜치 전환·미커밋 편집을 하지 않는다** — 작업은 `orca worktree create` 로 만든 워크트리(`~/orca/workspaces/quant-airflow/<이름>`)에서
   (전역 가드가 crontab 을 보고 이 체크아웃의 main 이외 전환·브랜치 생성을 막는다).
 - `../swing-it` 도 `/opt/swing-it:ro` 로 라이브 마운트된다(`*_price_adjust` 가 실행). swing-it 의
   `price_adjust.py` 가 numpy·pandas 밖을 import 하면 여기서만 죽는다(2026-09-14 사고).
@@ -123,10 +123,17 @@ $V/python -m pytest -q
 ```bash
 set -a; . ~/git/quant-airflow/.env; set +a
 tail -40 ~/logs/quant-airflow/daily_health_check.log   # 11:35·18:10 헬스체크(⚠️ 줄)
-tail ~/logs/quant-airflow/alerts.log                   # 웹훅 URL 이 없으면 알림은 여기에만 쌓인다
+tail ~/logs/quant-airflow/alerts.log                   # 웹훅 URL 이 없으면 알림은 여기(호스트 크론·헬스체크)와
+tail ~/git/quant-airflow/logs/alerts.log               # 여기(Airflow 태스크 실패)에만 쌓인다
 docker exec quant-airflow-airflow-scheduler-1 airflow dags list-import-errors
 docker exec quant-airflow-timescaledb-replica-1 psql -U "$TIMESCALE_USER" -d "$TIMESCALE_DB" -Atc "select ..."
 docker exec quant-airflow-airflow-meta-db-1 psql -U "$AIRFLOW_META_USER" -d "$AIRFLOW_META_DB" -Atc "select ..."
 ~/git/quant-airflow/.venv/bin/python   # psycopg2 있음 — psycopg2.connect(os.environ["KR_QUANT_DB"])
 ```
 컨테이너 이름은 `...-replica-1` 이지만 **PRIMARY** 다(2026-09-11 `pg_promote`, 확인은 `select pg_is_in_recovery()` = f).
+
+## Branches (git flow)
+
+- Work PRs (`feat/`, `fix/`, `docs/`, `chore/`) target `develop` and squash-merge.
+- `main` takes only `release/x.y.z` (merge commit, then tag `vx.y.z`) and `hotfix/` (then merge `main` back into `develop`).
+- Both branches are protected by rulesets ("main via PR", "develop via PR"), with strict status checks; direct pushes are rejected.

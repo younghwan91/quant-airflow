@@ -386,6 +386,18 @@ def date_ranges(text: str) -> list[tuple[date, date]]:
     return out
 
 
+def _nearest_ranges(context: list[str]) -> list[tuple[date, date]]:
+    """표 앞 문맥에서 **가장 가까운** 기간 표기 블록의 기간들 — 앞 표의 기간을 빌려 오지 않게 그 블록만 본다.
+
+    Args:
+        context: 표 앞 문맥 글자 목록(앞에서 뒤 순서).
+
+    Returns:
+        뒤에서부터 처음으로 기간이 나온 블록의 :func:`date_ranges` 결과(없으면 빈 목록).
+    """
+    return next((r for r in (date_ranges(t) for t in reversed(context)) if r), [])
+
+
 # --------------------------------------------------------------------------- 보고서 메타
 
 _REPORT_NM_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?(분기보고서|반기보고서|사업보고서)\s*\((\d{4})\.(\d{2})\)")
@@ -790,7 +802,63 @@ def _heading_text(blocks: list[str]) -> str:
     return " ".join(t if len(t) < 300 else t[:80] + " … " + t[-160:] for t in blocks)
 
 
+def _column_heads(g: list[list[Cell | None]], hdr: int) -> list[list[str]]:
+    """0번(과목) 열을 뺀 열마다 머리 행들의 글자를 위에서 아래로 — 병합으로 번진 같은 글은 한 번만.
+
+    Args:
+        g: 펼친 격자.
+        hdr: 머리 행 수(:func:`_header_rows`).
+
+    Returns:
+        ``heads[c - 1]`` 이 열 ``c`` 의 머리 글자 목록인 리스트(주석·비고 열도 들어 있다 — 거르는 건 호출부).
+    """
+    ncol = max(len(line) for line in g) if g else 0
+    heads: list[list[str]] = []
+    for c in range(1, ncol):
+        parts: list[str] = []
+        for r in range(hdr):
+            cell = g[r][c] if c < len(g[r]) else None
+            if cell is not None and cell.text and cell.text not in parts:
+                parts.append(cell.text)
+        heads.append(parts)
+    return heads
+
+
+def _squashed(parts: list[str]) -> str:
+    """머리 글자들을 공백 없이 이은 글자 — '3 개 월'·'누 적' 처럼 띄어 쓴 머리를 찾을 때 쓴다.
+
+    Args:
+        parts: 한 열의 머리 글자 목록(또는 그 일부).
+
+    Returns:
+        공백을 모두 뺀 글자.
+    """
+    return " ".join(parts).replace(" ", "")
+
+
+#: 기간 표기 — 모든 열에 걸쳐 있어도 표제가 아니다(:func:`_title_levels`).
 _PERIODISH_RE = re.compile(r"제\s*\d+|당\s*기|전\s*기|분\s*기|반\s*기|\d{4}|3\s*개\s*월|누\s*적")
+
+
+def _title_levels(heads: list[list[str]], cols: list[int]) -> int:
+    """``cols`` 전부에 같은 글이 걸친 맨 위 머리 줄 수 — 표제라 묶음 기준이 아니고, 열마다 갈리는 첫 줄부터 쓴다.
+
+    '[요약 연결손익계산서]' 같은 표제가 그렇다. 기간 표기('제 1(당) 기 3분기')는 당기 열만 있는 표에서도
+    모든 열에 걸치지만 표제가 아니라서 거기서 멈춘다(139130 2011Q3).
+
+    Args:
+        heads: :func:`_column_heads` 결과.
+        cols: 볼 값 열 번호들.
+
+    Returns:
+        건너뛸 머리 줄 수(없으면 0).
+    """
+    lvl = 0
+    while (len(cols) > 1 and len({tuple(heads[c - 1][lvl:lvl + 1]) for c in cols}) == 1
+           and any(len(heads[c - 1]) > lvl + 1 for c in cols)
+           and not _PERIODISH_RE.search(heads[cols[0] - 1][lvl])):
+        lvl += 1
+    return lvl
 
 
 def _current_columns(
@@ -818,27 +886,13 @@ def _current_columns(
         ``unverified_period``·``*_assumed`` 등 판정 근거.
     """
     flags: list[str] = []
-    ncol = max(len(line) for line in g) if g else 0
-    heads: list[list[str]] = []
-    for c in range(1, ncol):
-        parts: list[str] = []
-        for r in range(hdr):
-            cell = g[r][c] if c < len(g[r]) else None
-            if cell is not None and cell.text and cell.text not in parts:
-                parts.append(cell.text)
-        heads.append(parts)
+    heads = _column_heads(g, hdr)
     # 값 열: 주석·비고 열 제외
-    cols = [c for c in range(1, ncol)
-            if not any(re.search(r"주\s*석|비\s*고|^주$|주식의\s*종류|^구\s*분$|^과\s*목$", p) for p in heads[c - 1])]
+    cols = [c for c, parts in enumerate(heads, 1)
+            if not any(re.search(r"주\s*석|비\s*고|^주$|주식의\s*종류|^구\s*분$|^과\s*목$", p) for p in parts)]
     if not cols:
         return [], [], ["no_value_cols"]
-    # 모든 값 열에 같은 글이 걸친 머리 줄('[요약 연결손익계산서]' 표제)은 묶음 기준이 아니다 — 열마다 갈리는 첫 줄을 쓴다
-    lvl = 0
-    while (len(cols) > 1 and len({tuple(heads[c - 1][lvl:lvl + 1]) for c in cols}) == 1
-           and any(len(heads[c - 1]) > lvl + 1 for c in cols)
-           and not _PERIODISH_RE.search(heads[cols[0] - 1][lvl])):
-        # 기간 표기('제 1(당) 기 3분기')는 당기 열만 있는 표에서도 모든 열에 걸친다 — 그건 표제가 아니다(139130 2011Q3)
-        lvl += 1
+    lvl = _title_levels(heads, cols)
     for c in cols:
         heads[c - 1] = heads[c - 1][lvl:]
     top = {c: (heads[c - 1][0] if heads[c - 1] else "") for c in cols}
@@ -862,8 +916,7 @@ def _current_columns(
     # 기간 검증 — 날짜(머리 → 표 앞 '부터~까지') > 머리의 '2016년 3월말' > 기수 > '당기' 류
     hdr_text = " ".join(" ".join(heads[c - 1]) for c in group)
     m = _KISU_RE.search(hdr_text)  # '당기' 아래 줄에 '제39기' 가 오는 표도 있다(012160 배당표 — 당기=직전 사업연도)
-    # 표 앞 문맥에서는 **가장 가까운** 기간 표기 블록만 본다 — 앞 표의 기간을 빌려 오지 않게
-    near = next((r for r in (date_ranges(t) for t in reversed(context)) if r), [])
+    near = _nearest_ranges(context)
     rng = date_ranges(hdr_text) or near
     ym = _YM_RE.search(hdr_text)
     if rng:
@@ -893,19 +946,9 @@ def _current_columns(
     if q in (1, 4):  # 1분기·사업연도: 3개월 = 누적
         return group, group, flags
 
-    def sub(c: int) -> str:
-        """열 ``c`` 의 아랫머리(묶음 머리 아래 줄들)를 공백 없이 이은 글자.
-
-        Args:
-            c: 열 번호.
-
-        Returns:
-            아랫머리 글자.
-        """
-        return " ".join(heads[c - 1][1:]).replace(" ", "")
-
-    c3 = [c for c in group if "3개월" in sub(c)]
-    cc = [c for c in group if "누적" in sub(c)]
+    # 아랫머리 = 묶음 머리 아래 줄들
+    c3 = [c for c in group if "3개월" in _squashed(heads[c - 1][1:])]
+    cc = [c for c in group if "누적" in _squashed(heads[c - 1][1:])]
     if c3 or cc:
         return c3, cc, flags
     if len(group) >= 2 and len({tuple(heads[c - 1]) for c in group}) > 1:
@@ -935,29 +978,18 @@ def _prior_columns(
         context: 표 앞 문맥 글자 목록.
         pend: 보고서 기간말.
         q: 분기(1~4).
-        cur_last: 당기 묶음의 마지막 열 번호.
+        cur_last: 당기 묶음의 마지막 열 번호(1 이상).
 
     Returns:
         ``(전년 동기 열들, 사정)`` — 찾으면 사정은 ``None``, 못 쓰면 빈 목록과
         ``prior_no_column``·``prior_period_mismatch``·``prior_unverified``·``prior_no_3m``.
     """
-    ncol = max(len(line) for line in g) if g else 0
-    heads: list[list[str]] = []
-    for c in range(1, ncol):
-        parts: list[str] = []
-        for r in range(hdr):
-            cell = g[r][c] if c < len(g[r]) else None
-            if cell is not None and cell.text and cell.text not in parts:
-                parts.append(cell.text)
-        heads.append(parts)
-    cols = [c for c in range(cur_last + 1, ncol)
+    heads = _column_heads(g, hdr)
+    cols = [c for c in range(cur_last + 1, len(heads) + 1)
             if not any(re.search(r"주\s*석|비\s*고|^주$", x) for x in heads[c - 1])]
     if not cols:
         return [], "prior_no_column"
-    lvl = 0
-    while (len(cols) > 1 and len({tuple(heads[c - 1][lvl:lvl + 1]) for c in cols}) == 1
-           and any(len(heads[c - 1]) > lvl + 1 for c in cols) and not _PERIODISH_RE.search(heads[cols[0] - 1][lvl])):
-        lvl += 1
+    lvl = _title_levels(heads, cols)
     top = {c: " ".join(heads[c - 1][lvl:lvl + 1]) for c in cols}
     grp = [cols[0]]
     for c in cols[1:]:
@@ -966,11 +998,12 @@ def _prior_columns(
         else:
             break
     label = top[cols[0]]
-    near = next((r for r in (date_ranges(t) for t in reversed(context)) if r), [])
-    rng = date_ranges(" ".join(" ".join(heads[c - 1]) for c in grp)) or near[1:2]
+    near = _nearest_ranges(context)
+    grp_text = " ".join(" ".join(heads[c - 1]) for c in grp)
+    rng = date_ranges(grp_text) or near[1:2]
     cur_heads = " ".join(" ".join(heads[c - 1]) for c in range(1, cur_last + 1) if c - 1 < len(heads))
     km, kc = _KISU_RE.search(label), _KISU_RE.search(cur_heads)
-    ym = _YM_RE.search(" ".join(" ".join(heads[c - 1]) for c in grp))
+    ym = _YM_RE.search(grp_text)
     near_asof = next((a for a in (_ASOF_RE.findall(t) for t in reversed(context)) if a), [])
     if not rng and len(near_asof) >= 2:  # '제43기 1분기말 2015.03.31 현재'(033540 2016Q1 연결 손익 머리)
         d = _mkdate(*near_asof[1])
@@ -995,21 +1028,11 @@ def _prior_columns(
     if q in (1, 4):
         return grp, None
 
-    def sub(c: int) -> str:
-        """열 ``c`` 의 아랫머리(표제 수준 ``lvl`` 아래 줄들)를 공백 없이 이은 글자.
-
-        Args:
-            c: 열 번호.
-
-        Returns:
-            아랫머리 글자.
-        """
-        return " ".join(heads[c - 1][lvl + 1:]).replace(" ", "")
-
-    p3 = [c for c in grp if "3개월" in sub(c)]
+    # 아랫머리 = 표제 수준 ``lvl`` 과 묶음 머리 아래 줄들
+    p3 = [c for c in grp if "3개월" in _squashed(heads[c - 1][lvl + 1:])]
     if p3:
         return p3, None
-    if any("누적" in sub(c) for c in grp):
+    if any("누적" in _squashed(heads[c - 1][lvl + 1:]) for c in grp):
         return [], "prior_no_3m"
     # 머리에 3개월/누적이 없으면 그 묶음 기간으로 — 3개월이면 쓰고 누적이면 없음
     if rng and rng[0][0].month == pend.month - 2:
@@ -1169,7 +1192,7 @@ def _doc_kisu(blocks: list[Block], pend: date) -> int | None:
     """
     for i, g, _labels, hdr, ctx_list, _own, _kind, _fs, _r, _c in _iter_ni_tables(blocks):
         heads = " ".join(g[r][1].text for r in range(hdr) if len(g[r]) > 1 and g[r][1] is not None)
-        rng = date_ranges(heads) or next((r for r in (date_ranges(t) for t in reversed(ctx_list)) if r), [])
+        rng = date_ranges(heads) or _nearest_ranges(ctx_list)
         m = _KISU_RE.search(heads)
         if rng and (rng[0][1].year, rng[0][1].month) == (pend.year, pend.month) and m:
             return int(m.group(1))
@@ -1502,6 +1525,32 @@ class Shares:
     asof_inferred: bool = False
 
 
+#: 주식수 표의 단위 — '(단위 : 천주)'·'(단위 : 원, 주)'. '주당'·'주식' 의 '주' 는 단위가 아니다.
+_SHARE_UNIT_RE = re.compile(r"단\s*위\s*[:：]?\s*[^)\]]{0,15}?(백\s*만|십\s*만|만|천)?\s*주(?!\s*당|식)")
+_SHARE_UNIT_MULT = {"": 1, "천": 1_000, "만": 10_000, "십만": 100_000, "백만": 1_000_000}
+#: 단위를 곱해 이 수를 넘으면 머리의 단위가 틀린 것으로 보고 곱하지 않는다. 실측(2026-12-24, 2007~2015 원문): 천주·백만주로
+#: 낸 표 232건은 곱해서 최대 8,500만 주, '천주' 라 써 놓고 주 단위로 적은 표(000520·023450·007150·220100)는 모두 10억 주를 넘는다.
+MAX_SCALED_SHARES = 1_000_000_000
+
+
+def _share_unit(texts: list[str], largest: int) -> int:
+    """주식수 표의 단위 배수(005500 2007 사업보고서 '(단위 : 천주)' 2,500 = 250만 주).
+
+    Args:
+        texts: 단위를 찾을 글자 — 표에 가까운 것부터. 한 글자 안에서는 마지막 표기를 쓴다.
+        largest: 표의 가장 큰 주식수 — 곱해서 ``MAX_SCALED_SHARES`` 를 넘으면 1.
+
+    Returns:
+        배수. 단위 표기가 없으면 1.
+    """
+    for text in texts:
+        units = _SHARE_UNIT_RE.findall(text)
+        if units:
+            mult = _SHARE_UNIT_MULT[re.sub(r"\s", "", units[-1])]
+            return mult if largest * mult <= MAX_SCALED_SHARES else 1
+    return 1
+
+
 def _share_cols(g: list[list[Cell | None]], upto: int) -> dict[int, str]:
     """머리 행에서 열 → '보통주'|'우선주'|'종류'|'합계'.
 
@@ -1530,7 +1579,9 @@ def _share_cols(g: list[list[Cell | None]], upto: int) -> dict[int, str]:
 
 
 def extract_shares(blocks: list[Block], pend: date | None = None) -> Shares | None:
-    """``Ⅳ. 발행주식의 총수`` 행 → 보통주·우선주·합계. 첫 번째로 찾은 표를 쓴다.
+    """``Ⅳ. 발행주식의 총수`` 행 → 보통주·우선주·합계(주 단위). 첫 번째로 찾은 표를 쓴다.
+
+    보통주 0 은 값이 아니라 '모름' 이다(D-2) — 합계도 0 이면 그 표를 건너뛰고 다음 표·의결권 현황 표를 본다.
 
     Args:
         blocks: 문서 블록.
@@ -1581,16 +1632,20 @@ def extract_shares(blocks: list[Block], pend: date | None = None) -> Shares | No
                 v = parse_number(cell.text)
                 if v is not None:
                     vals[cols[c]] = vals.get(cols[c], 0) + int(v) if cols[c] != "합계" else int(v)
-        common = vals.get("보통주")
+        common = vals.get("보통주") or None
         pref = None
         if "우선주" in vals or "종류" in vals:
             pref = vals.get("우선주", 0) + vals.get("종류", 0)
         total = vals.get("합계")
         if total is None and common is not None:
             total = common + (pref or 0)
-        if common is None and total is None:
+        if common is None and not total:
             continue
-        ctx = " ".join(_context_text(blocks, i, 4)) + " " + " ".join(c.text for r in b.table.rows[:2] for c in r)
+        near = _context_text(blocks, i, 4)
+        head = " ".join(c.text for r in g[:row_idx] for c in r if c is not None)
+        unit = _share_unit([head, *reversed(near)], max(common or 0, pref or 0, total or 0))
+        common, pref, total = (None if v is None else v * unit for v in (common, pref, total))
+        ctx = " ".join(near) + " " + " ".join(c.text for r in b.table.rows[:2] for c in r)
         asof = None
         m = _ASOF_RE.search(ctx) or _BASEDATE_RE.search(ctx)
         if m:
@@ -1624,11 +1679,13 @@ def _shares_from_voting_table(blocks: list[Block], pend: date | None) -> Shares 
             num = next((parse_number(c.text) for c in line[1:] if c is not None and parse_number(c.text) is not None), None)
             if kind and kind not in vals:
                 vals[kind] = int(num or 0)
-        if "보통주" not in vals:
+        if not vals.get("보통주"):  # 숫자가 없거나 0 — 모름이다(D-2)
             continue
-        common = vals["보통주"]
-        pref = sum(v for k, v in vals.items() if k != "보통주")
-        ctx = " ".join(_context_text(blocks, i, 3)) + " " + " ".join(c.text for r in b.table.rows[:1] for c in r)
+        near, head = _context_text(blocks, i, 3), " ".join(c.text for r in b.table.rows[:1] for c in r)
+        unit = _share_unit([head, *reversed(near)], max(vals.values()))
+        common = vals["보통주"] * unit
+        pref = sum(v for k, v in vals.items() if k != "보통주") * unit
+        ctx = " ".join(near) + " " + head
         m = _ASOF_RE.search(ctx) or _BASEDATE_RE.search(ctx) or re.search(_DATE, ctx)
         asof = _mkdate(*m.group(1, 2, 3)) if m else None
         return Shares(common, pref, common + pref, asof, "voting", asof_inferred=asof is None)
@@ -1730,6 +1787,9 @@ def parse_report(files: list[tuple[str, str]], rcept_no: str, year: int, q: int)
     kisu = None
     ytd_start = None
     for k, (name, xml) in enumerate(files):
+        main_has = {c.fs for c in cands if c.kind == "is"}
+        if k > 0 and {"cfs", "ofs"} <= main_has:
+            break  # 두 기준 손익계산서가 다 있으면 남은 첨부는 파싱하지 않는다(결과에 안 쓰인다)
         blocks = parse_blocks(xml)
         if k == 0:
             blocks = blocks[report_body_start(blocks):]
@@ -1740,9 +1800,6 @@ def parse_report(files: list[tuple[str, str]], rcept_no: str, year: int, q: int)
                 # 제1기(설립 첫해)는 분기 첫날 설립도 있다(175330 JB금융지주 2013-07-01) — 그대로 둔다
                 ytd_start = date(year, 1, 1)
             shares = extract_shares(blocks, pend)
-        main_has = {c.fs for c in cands if c.kind == "is"}
-        if k > 0 and {"cfs", "ofs"} <= main_has:
-            break
         got = extract_ni_candidates(blocks, pend, q, kisu=kisu if k == 0 else None,
                                     file=name.rsplit("/", 1)[-1], main=k == 0)
         if k > 0:  # 첨부(감사·검토보고서)는 본문에 손익계산서가 없는 기준만 채운다

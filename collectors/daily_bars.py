@@ -26,9 +26,8 @@ import time
 from typing import Any
 
 from kiwoom_client import KiwoomAPI
-from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     days_ago,
     fetchall,
@@ -162,16 +161,19 @@ def _market_latest_date(
     16:00 수집이 덮어쓰기 전까지 이 테이블을 읽는 쪽은 부분 봉을 확정 봉으로
     읽었다.
 
-    프로브가 실패하면 ``base_dt`` 로 물러난다(예전과 동일 — 모르면 전부 받는다).
+    프로브가 실패하면 ``base_dt`` 와 :func:`last_complete_date` 중 이른 날로 물러난다 — 모르면 전부
+    받되, **오늘이 완료됐다고 보지는 않는다.** 예전엔 ``base_dt``(오늘)를 그대로 돌려줘서, 10:05 catchup 의
+    프로브 한 번이 실패하면(레이트리밋·8005) 호출부의 ``dt <= market_latest`` 가드가 통째로 열려 장중
+    미완성 봉과 수급 0 행이 전 종목에 들어갔다.
 
     Args:
         api: 키움 API 클라이언트.
-        base_dt: 프로브 기준일 ``YYYYMMDD`` — 프로브 실패·빈 응답 때의 반환값이기도 하다.
+        base_dt: 프로브 기준일 ``YYYYMMDD`` — 프로브 실패·빈 응답 때 반환값의 상한이기도 하다.
         ref_code: 프로브에 쓸 유동성 큰 종목코드.
         now_hhmm: 현재 시각 ``HHMM``(테스트 주입용). 비우면 시스템 시각.
 
     Returns:
-        완료된 최신 거래일 ``YYYYMMDD``. 프로브 예외는 삼키고 ``base_dt`` 를 돌려준다.
+        완료된 최신 거래일 ``YYYYMMDD``. 프로브 예외는 삼키고 ``min(base_dt, last_complete_date())`` 를 돌려준다.
     """
     now_hhmm = now_hhmm or time.strftime("%H%M")
     today = time.strftime("%Y%m%d")
@@ -187,9 +189,9 @@ def _market_latest_date(
             if dt == today and now_hhmm < _SESSION_CLOSE_HHMM:
                 continue  # 진행 중인 캔들 — 완료된 직전 거래일로 내려간다
             return dt
-    except Exception:  # noqa: BLE001 — fall back to today on any probe failure
-        pass
-    return base_dt
+    except Exception as e:  # noqa: BLE001 — 프로브 실패는 수집을 막지 않는다(아래 날짜로 물러난다)
+        print(f"⚠️ 최신 거래일 프로브 실패({type(e).__name__}) — 완료된 날짜까지만 받는다", flush=True)
+    return min(base_dt, last_complete_date(today=today, now_hhmm=now_hhmm))
 
 
 def _row_to_record(code: str, row: dict) -> tuple:
@@ -320,6 +322,9 @@ def collect(
     # In update mode, learn the newest trading day once so we can skip stocks
     # already current (makes same-day re-runs near-instant).
     market_latest = _market_latest_date(api, base_dt) if update else base_dt
+    # 장 전·장중의 오늘 봉(미완성)은 쓰지 않는다 — combined·sector_index 와 같은 가드(last_complete_date).
+    # 실패한 저녁 런을 다음 날 아침에 다시 돌리면(--raw --days 5) 키움이 오늘 날짜 봉을 준다.
+    latest_ok = last_complete_date()
     if update:
         print(f"📅 시장 최신 거래일: {market_latest}")
     stats = {"done": 0, "skipped": 0, "failed": 0, "rows": 0, "events": 0}
@@ -339,7 +344,7 @@ def collect(
                 stats["skipped"] += 1
                 continue
             lower = latest or ""
-        try:
+        with isolate_failure(stats, stock):
             records: list[tuple] = []
             events: list[tuple] = []
             cont_yn, next_key = "N", ""
@@ -355,6 +360,8 @@ def collect(
                 for row in resp.get(_CHART_KEY, []) or []:
                     dt = row.get("dt", "")
                     if not dt:  # malformed row — skip, don't poison the batch insert
+                        continue
+                    if dt > latest_ok:  # 진행 중인 오늘 캔들
                         continue
                     if lower and dt <= lower:  # already stored — stop (newest-first)
                         stop = True
@@ -375,12 +382,6 @@ def collect(
             # 수정주가 이벤트(분할·병합·증자…)는 수정·무수정 응답에 똑같이 실린다 — 어느 경로든 남긴다(027).
             stats["events"] += upsert_corporate_actions(con, events)
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-stock failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if i % progress_every == 0 or i == len(stocks):
             print(progress_line(
@@ -442,13 +443,7 @@ def main() -> int:
         resume=args.resume, update=args.update, raw=args.raw, base_dt=args.base_dt,
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} rows={stats['rows']:,} events={stats['events']:,}"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,} events={stats['events']:,}")
 
 
 if __name__ == "__main__":

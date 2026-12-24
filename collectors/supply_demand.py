@@ -37,7 +37,8 @@ from typing import Any
 from kiwoom_client import KiwoomAPI
 from kiwoom_client.base import KiwoomAPIError
 
-from .kiwoom_cli import add_common_args, build_universe, open_session, print_banner, sweep_exit_code
+from .daily_bars import last_complete_date
+from .kiwoom_cli import add_common_args, build_universe, finish_sweep, isolate_failure, open_session, print_banner
 from .storage import (
     INVESTOR_COLUMNS,
     days_ago,
@@ -330,6 +331,7 @@ def collect(
     """
     cutoff = days_ago(days)
     today = time.strftime("%Y%m%d")
+    latest = last_complete_date()
     stats = {"done": 0, "skipped": 0, "failed": 0, "rows": 0}
     started = time.monotonic()
 
@@ -338,20 +340,15 @@ def collect(
         if resume and max_pages <= 1 and _has_recent_rows(con, code, cutoff):
             stats["skipped"] += 1
             continue
-        try:
+        with isolate_failure(stats, stock):
             stop_at = _latest_sd_date(con, code) if resume and max_pages > 1 else ""
             rows = _fetch_investor_flow_pages(
                 api, code, today, max_pages=max_pages, stop_at=stop_at or ""
             )
-            records = build_sd_records(code, {"stk_invsr_orgn": rows}, cutoff)
+            # 장 전·장중의 오늘 행(수급 0)은 쓰지 않는다 — combined 와 같은 가드. 레코드[1] = date.
+            records = [r for r in build_sd_records(code, {"stk_invsr_orgn": rows}, cutoff) if r[1] <= latest]
             stats["rows"] += upsert_supply_demand(con, records)
             stats["done"] += 1
-        except KiwoomAPIError as e:
-            stats["failed"] += 1
-            print(f"  ⚠️ {code} {stock['name']}: rc={e.code} {e.message[:50]}")
-        except Exception as e:  # noqa: BLE001 — isolate per-stock failures
-            stats["failed"] += 1
-            print(f"  💥 {code} {stock['name']}: {type(e).__name__}: {e}")
 
         if i % progress_every == 0 or i == len(stocks):
             print(progress_line(
@@ -391,13 +388,7 @@ def main() -> int:
         api, con, stocks, days=args.days, resume=args.resume, max_pages=args.max_pages
     )
 
-    api.close()
-    con.close()
-    print(
-        f"\n✅ 완료: done={stats['done']} skip={stats['skipped']} "
-        f"fail={stats['failed']} rows={stats['rows']:,}"
-    )
-    return sweep_exit_code(stats)
+    return finish_sweep(api, con, stats, f"rows={stats['rows']:,}")
 
 
 if __name__ == "__main__":
