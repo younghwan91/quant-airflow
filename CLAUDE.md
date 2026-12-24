@@ -106,7 +106,7 @@ $V/python -m pytest -q
 
 ## 7. 운영 체크아웃이 곧 운영 코드다
 - `~/git/quant-airflow` 작업 트리를 Airflow 가 bind-mount 한다(`dags/`·`collectors/`·`scripts/`). 크론 줄도
-  이 절대경로를 부른다. **거기서 브랜치 전환·미커밋 편집을 하지 않는다** — 작업은 `~/git/.harness-wt/` 아래 워크트리에서
+  이 절대경로를 부른다. **거기서 브랜치 전환·미커밋 편집을 하지 않는다** — 작업은 `orca worktree create` 로 만든 워크트리(`~/orca/workspaces/quant-airflow/<이름>`)에서
   (전역 가드가 crontab 을 보고 이 체크아웃의 main 이외 전환·브랜치 생성을 막는다).
 - `../swing-it` 도 `/opt/swing-it:ro` 로 라이브 마운트된다(`*_price_adjust` 가 실행). swing-it 의
   `price_adjust.py` 가 numpy·pandas 밖을 import 하면 여기서만 죽는다(2026-09-14 사고).

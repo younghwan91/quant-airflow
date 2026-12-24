@@ -22,10 +22,10 @@ def test_rebuild_adjusted_runs_swing_it_price_adjust(run_dag_task, monkeypatch, 
     monkeypatch.setenv("PYTHONPATH", "/somewhere/else")   # 태스크가 덮어쓴다
     cmd, env, cwd, common = run_dag_task(dag_file, "rebuild_adjusted")   # Variable 은 부르지 않는다
 
-    # swing_it 는 다른 레포 코드라 DSN 센티널을 모른다 — argv 로 그대로 받는다(proc.hide_db_dsn).
-    assert cmd == [sys.executable, "-m", "swing_it.price_adjust", "--rebuild-db", "--db", common.timescale_dsn()]
+    # DSN 은 argv 에 없다(ps 에 비밀번호가 보인다) — swing_it 의 --db 기본값이 KR_QUANT_DB 를 읽는다.
+    assert cmd == [sys.executable, "-m", "swing_it.price_adjust", "--rebuild-db"]
     # editable install 없이 swing_it 를 찾게 하는 PYTHONPATH — 나머지 환경은 그대로 물려준다.
-    assert env == {**os.environ, "PYTHONPATH": "/opt/swing-it/src"}
+    assert env == {**os.environ, "PYTHONPATH": "/opt/swing-it/src", "KR_QUANT_DB": common.timescale_dsn()}
     assert cwd == "/opt/swing-it"
-    # 태스크 로그에는 이 한 줄만 — DSN 은 가려진다.
-    assert capsys.readouterr().out == f"$ {sys.executable} -m swing_it.price_adjust --rebuild-db --db ***\n"
+    # 태스크 로그에는 이 한 줄만 — DSN 은 어디에도 없다.
+    assert capsys.readouterr().out == f"$ {sys.executable} -m swing_it.price_adjust --rebuild-db\n"

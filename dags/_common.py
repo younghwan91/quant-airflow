@@ -253,7 +253,12 @@ def run_news_dart() -> None:
 
 
 def run_news_judge() -> None:
-    """기사·공시 LLM 판정(``collectors.news_judge``, :func:`claude_env`) — 트리거 규칙은 각 DAG 에 둔다."""
+    """기사·공시 LLM 판정(``collectors.news_judge``, :func:`claude_env`) — 트리거 규칙은 각 DAG 에 둔다.
+
+    태스크 재시도(``DEFAULT_TASK_KW`` 의 1회)는 일부러 남긴다. CLAUDE.md §3 의 "create 재시도 금지"는 SDK 가 같은
+    요청을 바로 다시 보내는 것(``max_retries``)이다. 제출 응답만 유실된 배치는 원장에 없어서 10분 뒤 재시도든
+    다음 정기 런이든 똑같이 한 번 더 낸다 — ``retries=0`` 은 이중 과금을 못 막고 08:45 장전 판정의 복구만 잃는다.
+    """
     run_collector([sys.executable, "-m", "collectors.news_judge", "--db", timescale_dsn()], env=claude_env())
 
 
@@ -268,8 +273,10 @@ def run_price_adjust() -> None:
         subprocess.CalledProcessError: ``price_adjust`` 가 0 이 아닌 코드로 끝났을 때(:func:`run_collector`).
     """
     run_collector(
-        [sys.executable, "-m", "swing_it.price_adjust", "--rebuild-db", "--db", timescale_dsn()],
-        # editable install 없이 swing_it 패키지를 찾도록 PYTHONPATH 주입 (src/ 레이아웃)
-        env={**os.environ, "PYTHONPATH": "/opt/swing-it/src"},
+        [sys.executable, "-m", "swing_it.price_adjust", "--rebuild-db"],
+        # editable install 없이 swing_it 패키지를 찾도록 PYTHONPATH 주입 (src/ 레이아웃).
+        # DSN 은 환경변수로만 — argv 에 두면 재계산 6분 내내 ps 에 비밀번호가 보인다(AUDIT M-03). swing_it 의
+        # ``--db`` 기본값(``storage.db_default``)이 KR_QUANT_DB 를 읽는다. hide_db_dsn 은 collectors.* 만 바꾼다.
+        env={**os.environ, "PYTHONPATH": "/opt/swing-it/src", "KR_QUANT_DB": timescale_dsn()},
         cwd="/opt/swing-it",
     )

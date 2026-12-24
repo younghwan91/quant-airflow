@@ -87,16 +87,42 @@ def test_fetch_rotates_to_next_key_on_daily_limit(monkeypatch):
     assert (ni, rev) == (200.0, 1000.0)  # 키2 데이터 파싱됨
 
 
-def test_fetch_no_rotation_when_single_key_limited(monkeypatch):
-    # 키 하나뿐인데 020이면 로테이션 불가 → all-None 반환(스킵), 무한루프 없음.
+def test_fetch_raises_when_every_key_is_limited(monkeypatch):
+    # 키 하나뿐인데 020이면 로테이션 불가 → 예외. all-None 이면 "안 낸 회사"(013)와 구분이 안 된다.
     async def always_exhausted(self, ticker, year, report_type):
         raise DartQuotaExceededError("한도초과")
 
     monkeypatch.setattr(DartScraper, "fetch_financials", always_exhausted)
     scrapers = {"only": DartScraper(api_key="only")}
     ki = [0]
-    assert _run(_fetch_with_rotation(scrapers, ["only"], ki, "005930", 2023, 1)) == (None,) * 6
+    with pytest.raises(DartQuotaExceededError):
+        _run(_fetch_with_rotation(scrapers, ["only"], ki, "005930", 2023, 1))
     assert ki[0] == 0
+
+
+def test_per_company_run_stops_and_fails_when_quota_runs_out(tmp_path, monkeypatch, capsys):
+    """일한도로 뒤 종목을 못 받았으면 DONE·exit 0 이 아니라 exit 1 — 그 뒤 종목은 묻지도 않는다."""
+    asked = []
+
+    async def corp_codes(self):
+        return {"000010": "1", "000020": "2", "000030": "3"}
+
+    async def fetch(self, ticker, year, report_type):
+        asked.append(ticker)
+        if ticker == "000020":
+            raise DartQuotaExceededError("한도초과")
+        return _stmt(ticker=ticker, net_income=2.0, net_income_prior=1.0)
+
+    monkeypatch.setattr(DartScraper, "load_corp_codes", corp_codes)
+    monkeypatch.setattr(DartScraper, "fetch_financials", fetch)
+    out = tmp_path / "e.csv"
+    args = argparse.Namespace(db_table=False, out=str(out), multi_batch=False, corrections_days=None,
+                              sleep=0, knowledge_date="today")
+    rc = _run(dart_earnings._run(args, ["only"], storage.connect(tmp_path / "t.db"),
+                                 ["000010", "000020", "000030"], [(2023, 1)], "20240101"))
+    assert rc == 1 and asked == ["000010", "000020"]
+    assert "000020 2023Q1 (2/3 종목)" in capsys.readouterr().err
+    assert out.read_text(encoding="utf-8").startswith("000010")
 
 
 def test_write_row_db_upserts_correct_tuple_shape(monkeypatch):

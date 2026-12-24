@@ -64,18 +64,22 @@ def test_after_the_close_todays_bar_counts(monkeypatch):
     assert db._market_latest_date(api, "20260824") == "20260824"
 
 
-def test_probe_falls_back_to_today_when_the_call_fails(monkeypatch):
-    """모르면 전부 받는다 — 조용히 스킵하는 것보다 낫다."""
+class _Boom:
+    def stock_daily_chart(self, **kwargs):
+        raise RuntimeError("vendor down")
+
+
+@pytest.mark.parametrize("chart", [_Boom(), _FakeChart([])], ids=["probe raises", "empty response"])
+@pytest.mark.parametrize(("hhmm", "expected"), [("1005", "20260823"), ("1600", "20260824")])
+def test_failed_probe_never_calls_todays_open_session_complete(monkeypatch, chart, hhmm, expected):
+    """모르면 전부 받되, 장중엔 오늘을 완료된 날로 보지 않는다 — 가드가 열려 미완성 봉이 들어간다."""
     import collectors.daily_bars as db
 
-    class _Boom:
-        def stock_daily_chart(self, **kwargs):
-            raise RuntimeError("vendor down")
+    real = db.time.strftime   # datetime.strftime 도 속으로 time.strftime(fmt, tuple) 을 부른다
+    monkeypatch.setattr(db.time, "strftime", lambda fmt, *a: real(fmt, *a) if a else {
+        "%Y%m%d": "20260824", "%H%M": hhmm}[fmt])
 
-    monkeypatch.setattr(db.time, "strftime", lambda fmt: {
-        "%Y%m%d": "20260824", "%H%M": "1005"}[fmt])
-
-    assert db._market_latest_date(_FakeApi(_Boom()), "20260824") == "20260824"
+    assert db._market_latest_date(_FakeApi(chart), "20260824") == expected
 
 
 # ------------------------------------------------------------ 수급 증분 경계

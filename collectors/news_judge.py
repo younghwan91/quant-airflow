@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -76,6 +77,14 @@ STALE_LOOKBACK_DAYS = LIMITS.news_judge.stale_lookback_days  # 7
 #: 그렇다고 정확히 "오늘"만 보면 직전 실행이 놓친 항목(수집 지연·재시작)을
 #: 영영 못 줍는다 — 며칠치 여유만 둔다(전체 이력 대비 무시할 만한 폭).
 PENDING_LOOKBACK_DAYS = LIMITS.news_judge.pending_lookback_days  # 3
+
+#: Message Batches 결과 보관 기간 — 생성 뒤 29일이 지나면 배치는 보여도 결과는 못 받는다(공식 문서).
+RESULT_TTL = timedelta(days=29)
+
+#: 파싱 실패율이 이걸 넘으면 exit 1 — 몇 건은 모델의 잡음이지만 다섯 중 하나는 형식이 어긋난 것이다.
+#: 응답이 ``PARSE_FAIL_MIN`` 건 미만이면 비율이 흔들려 판정하지 않는다.
+MAX_PARSE_FAIL_RATIO = LIMITS.sweep.max_fail_ratio  # 0.2
+PARSE_FAIL_MIN = 10
 
 #: knowledge_date·창 계산의 기준 시계. 2026-12-07 전 Airflow 컨테이너에는 TZ 가 없어 naive `datetime.now()` 는
 #: UTC 다 — 08:45 KST 장전 실행의 UTC 날짜는 **전날**이라 knowledge_date 가 하루 일러지는
@@ -243,7 +252,11 @@ def parse_judgment(llm_response: str) -> Judgment | None:
 
     first_seen = data["first_seen_date"]
     if first_seen is not None:
-        # 정확히 YYYYMMDD 8자리 숫자만 받는다 — strptime만으로는 "%Y"가
+        # YYYY-MM-DD 도 같은 날짜다 — 모델은 이력에 보이는 형식을 따라 쓴다. 이걸 버려서 2026-12 에는 16일간
+        # 재탕 판정만 1,818건이 파싱 실패로 사라졌다(실패의 99%, 회당 3~71%).
+        if isinstance(first_seen, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", first_seen):
+            first_seen = first_seen.replace("-", "")
+        # 그 밖엔 정확히 YYYYMMDD 8자리 숫자만 받는다 — strptime만으로는 "%Y"가
         # 자릿수 가변이라 "2026090" 같은 값도 통과할 수 있다. 여기를
         # 통과 못 하면 Postgres DATE 컬럼(news_judgments.first_seen_date)에
         # 못 들어갈 값이니 판단 전체를 버린다(행 일부만 쓰지 않는다).
@@ -348,15 +361,17 @@ def _prior_context(con: Any, ticker: str, cutoff: str) -> list[PriorJudgment]:
         cutoff: ``YYYYMMDD`` — ``knowledge_date`` 하한(포함).
 
     Returns:
-        최신순 최대 5건의 ``{"date", "rationale"}`` 목록.
+        최신순 최대 5건의 ``{"date", "rationale"}`` 목록. ``date`` 는 지시문이 요구하는 ``YYYYMMDD`` 다 —
+        Postgres DATE 를 그대로 넣으면 ``2026-12-03`` 으로 찍혀 모델이 ``first_seen_date`` 를 그 꼴로 답한다.
     """
     rows = fetchall(con,
         "SELECT knowledge_date, rationale FROM news_judgments "
         "WHERE ticker = ? AND knowledge_date >= ? "
         "ORDER BY knowledge_date DESC LIMIT 5",
         (ticker, cutoff))
-    return [{"date": knowledge_date, "rationale": rationale}
-            for knowledge_date, rationale in rows]
+    return [{"date": d.strftime("%Y%m%d") if hasattr(d, "strftime") else str(d).replace("-", ""),
+             "rationale": rationale}
+            for d, rationale in rows]
 
 
 def build_request(custom_id: str, prompt: str, model_id: str) -> dict:
@@ -510,8 +525,8 @@ class ClaudeBatchAPI:
             yield BatchResult(r.custom_id, text, usage)
 
 
-def _open_batches(con: Any) -> list[tuple[str, str, str, list]]:
-    """원장에서 아직 수거하지 않은 배치 — (batch_id, model_id, prompt_version, items).
+def _open_batches(con: Any) -> list[tuple[str, str, str, datetime, list]]:
+    """원장에서 아직 수거하지 않은 배치 — (batch_id, model_id, prompt_version, submitted_at, items).
 
     Args:
         con: sqlite3 또는 psycopg2 연결.
@@ -520,32 +535,54 @@ def _open_batches(con: Any) -> list[tuple[str, str, str, list]]:
         제출 순 목록. ``items`` 는 ``[source_type, source_id, ticker]`` 목록으로 디코드한 값.
     """
     rows = fetchall(con,
-        "SELECT batch_id, model_id, prompt_version, items FROM news_judge_batches "
+        "SELECT batch_id, model_id, prompt_version, submitted_at, items FROM news_judge_batches "
         "WHERE collected_at IS NULL ORDER BY submitted_at")
-    # Postgres 는 items 가 JSONB 라 psycopg2 가 이미 list 로 준다, sqlite 는 TEXT.
-    return [(b, m, v, items if isinstance(items, list) else json.loads(items))
-            for b, m, v, items in rows]
+    # Postgres 는 submitted_at 이 TIMESTAMPTZ·items 가 JSONB 라 psycopg2 가 datetime·list 로 준다, sqlite 는 TEXT.
+    return [(b, m, v, at if isinstance(at, datetime) else datetime.fromisoformat(at),
+             items if isinstance(items, list) else json.loads(items))
+            for b, m, v, at, items in rows]
 
 
-def _collect_ended(con: Any, api: BatchAPI, today: str, stats: NewsJudgeStats) -> None:
+def _collect_ended(con: Any, api: BatchAPI, today: str, stats: NewsJudgeStats) -> set[str]:
     """끝난 배치의 결과를 news_judgments 에 쓰고 원장에 수거 시각을 찍는다.
 
     쓰고 나서 찍는다 — 그 사이에 죽으면 다음 실행이 같은 배치를 다시 수거하는데,
     upsert 가 ``on_conflict="nothing"`` 이라 같은 판단이 두 번 들어가지 않는다.
     judged_at = 배치 종료 시각(API 가 준 값) — 결과가 실제로 존재하게 된 시각이다.
 
+    조회 실패는 **그 배치만** 건너뛴다. 예전엔 예외가 그대로 올라가, 결과를 못 받는 옛 배치 하나가 새 기사
+    제출보다 먼저 터져 원장을 손으로 고칠 때까지 판정 전체가 멈췄다. 결과 보관 기간(:data:`RESULT_TTL`)이
+    지난 배치는 다시 물어도 못 받으므로 원장을 닫는다 — 안의 기사는 창 안이면 다음 제출이 다시 낸다.
+
     Args:
         con: sqlite3 또는 psycopg2 연결.
         api: 배치 API.
         today: ``knowledge_date`` 로 쓸 ``YYYYMMDD``.
-        stats: 제자리로 누적할 카운터(``judged``·``parse_failures``·``api_failures``·usage).
+        stats: 제자리로 누적할 카운터(``judged``·``parse_failures``·``api_failures``·usage, 그리고 닫은
+            배치의 ``batch_errors``).
+
+    Returns:
+        조회에 실패해 **열린 채 남은** 배치 id 집합.
     """
-    for batch_id, model_id, prompt_version, items in _open_batches(con):
-        ended_at = api.ended_at(batch_id)
+    errors: set[str] = set()
+    for batch_id, model_id, prompt_version, submitted_at, items in _open_batches(con):
+        try:
+            ended_at = api.ended_at(batch_id)
+            results = [] if ended_at is None else list(api.results(batch_id))
+        except Exception as e:  # noqa: BLE001 — 배치 하나의 조회 실패가 나머지를 막지 않는다. main 이 exit 1 로 올린다
+            expired = datetime.now(timezone.utc) - submitted_at > RESULT_TTL
+            print(f"⚠️ 배치 {batch_id} 조회 실패({type(e).__name__}: {e}) — "
+                  + ("보관 기간이 지나 원장을 닫는다" if expired else "다음 조회가 다시 받는다"), flush=True)
+            if expired:
+                _close_batch(con, batch_id)
+                stats["batch_errors"] += 1
+            else:
+                errors.add(batch_id)
+            continue
         if ended_at is None:
             continue
         rows = []
-        for r in api.results(batch_id):
+        for r in results:
             source_type, source_id, ticker = items[int(r.custom_id.removeprefix("r"))]
             for k in USAGE_FIELDS:
                 stats[k] += r.usage.get(k, 0)
@@ -565,8 +602,19 @@ def _collect_ended(con: Any, api: BatchAPI, today: str, stats: NewsJudgeStats) -
         if rows:
             upsert_news_judgments(con, rows)
         stats["judged"] += len(rows)
-        execute(con, "UPDATE news_judge_batches SET collected_at = ? WHERE batch_id = ?",
-                (datetime.now(timezone.utc).isoformat(), batch_id))
+        _close_batch(con, batch_id)
+    return errors
+
+
+def _close_batch(con: Any, batch_id: str) -> None:
+    """원장에 수거 시각을 찍어 배치를 닫는다.
+
+    Args:
+        con: sqlite3 또는 psycopg2 연결.
+        batch_id: 배치 id.
+    """
+    execute(con, "UPDATE news_judge_batches SET collected_at = ? WHERE batch_id = ?",
+            (datetime.now(timezone.utc).isoformat(), batch_id))
 
 
 def collect(
@@ -576,8 +624,8 @@ def collect(
 ) -> NewsJudgeStats:
     """지난 배치 수거 → 새 기사 배치 제출 → 끝날 때까지(최대 ``poll_timeout_s``) 기다려 수거.
 
-    반환 stats: target(이번에 낸 기사 수)·judged·parse_failures·api_failures·in_flight(못
-    기다리고 남긴 기사 수 — 다음 실행이 먼저 수거한다)와 usage 토큰 합계.
+    반환 stats: target(이번에 낸 기사 수)·judged·parse_failures·api_failures·batch_errors(조회에
+    실패한 배치 수)·in_flight(못 기다리고 남긴 기사 수 — 다음 실행이 먼저 수거한다)와 usage 토큰 합계.
 
     ``today``는 이 레포 관례대로 압축형 ``YYYYMMDD`` — knowledge_date 는 **수거한 날**이다
     (어제 낸 배치를 오늘 수거하면 오늘 안 것). 늦게 잡을 뿐 앞당기지 않는다(CLAUDE.md §3).
@@ -612,9 +660,9 @@ def collect(
     # 문자열)과 문자열 비교되므로 대시 포함 ISO 날짜(YYYY-MM-DD)여야 한다.
     since = (today_dt - timedelta(days=PENDING_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
     stats = dict.fromkeys(
-        ("target", "judged", "parse_failures", "api_failures", "in_flight", *USAGE_FIELDS), 0)
+        ("target", "judged", "parse_failures", "api_failures", "batch_errors", "in_flight", *USAGE_FIELDS), 0)
 
-    _collect_ended(con, api, today, stats)   # 지난 실행이 못 기다린 배치부터
+    broken = _collect_ended(con, api, today, stats)   # 지난 실행이 못 기다린 배치부터
 
     in_flight = {tuple(it) for *_, items in _open_batches(con) for it in items}
     targets = [(st, sid, item) for st, sid, item in _pending_items(con, since)
@@ -635,11 +683,14 @@ def collect(
 
     deadline = clock() + poll_timeout_s
     while True:
-        _collect_ended(con, api, today, stats)
+        failing = _collect_ended(con, api, today, stats)
         con.commit()   # 폴링 동안 psycopg2 트랜잭션을 열어두지 않는다(idle in transaction)
-        if not _open_batches(con) or clock() >= deadline:
+        open_ids = {b for b, *_ in _open_batches(con)}
+        # 시작부터 못 읽은 배치만 남았으면 기다리지 않는다 — 기다려도 안 풀린다.
+        if not (open_ids - broken) or clock() >= deadline:
             break
         sleep(poll_interval_s)
+    stats["batch_errors"] += len(failing)   # 마지막 조회까지 실패한 것만 — 도중에 풀린 일시 오류는 세지 않는다
     stats["in_flight"] = sum(len(items) for *_, items in _open_batches(con))
     con.commit()
     return stats
@@ -649,7 +700,7 @@ def main() -> int:
     """뉴스/공시 LLM 판단 CLI 진입점.
 
     Returns:
-        API 실패 건이 있으면 1, 아니면 0(못 기다린 배치는 실패가 아니다).
+        API 실패 건이나 조회에 실패한 배치가 있거나 파싱 실패율이 문턱을 넘으면 1, 아니면 0(못 기다린 배치는 실패가 아니다).
 
     Raises:
         SystemExit: ``ANTHROPIC_API_KEY`` 가 없을 때.
@@ -676,11 +727,16 @@ def main() -> int:
     con.close()
     print(f"제출 {stats['target']}건 | 판단 {stats['judged']}건 | "
           f"파싱실패 {stats['parse_failures']}건 | API실패 {stats['api_failures']}건 | "
-          f"진행중 {stats['in_flight']}건", flush=True)
+          f"배치조회실패 {stats['batch_errors']}개 | 진행중 {stats['in_flight']}건", flush=True)
     print("usage: " + " ".join(f"{k}={stats[k]}" for k in USAGE_FIELDS), flush=True)
     if stats["in_flight"]:
         print(f"⚠️ 배치 {stats['in_flight']}건을 못 기다렸다 — 다음 실행이 먼저 수거한다", flush=True)
-    if stats["api_failures"] > 0:
+    answered = stats["judged"] + stats["parse_failures"]
+    if answered >= PARSE_FAIL_MIN and stats["parse_failures"] / answered > MAX_PARSE_FAIL_RATIO:
+        print(f"❌ 파싱 실패 {stats['parse_failures']}/{answered} > {MAX_PARSE_FAIL_RATIO:.0%} — "
+              "응답 형식과 parse_judgment 가 어긋났다", flush=True)
+        return 1
+    if stats["api_failures"] > 0 or stats["batch_errors"] > 0:
         return 1
     return 0
 

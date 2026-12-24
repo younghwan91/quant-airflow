@@ -30,7 +30,8 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from .naver_delisted_bars import fetch_sise, parse_sise
+from .naver_delisted_bars import fetch_sise, is_sise_body, parse_sise
+from .naver_mstock import check_transient
 from .storage import (
     CHECKED_DELISTED_HIST,
     DAILY_BAR_COLUMNS,
@@ -133,7 +134,7 @@ def collect(con: Any, codes: list[str], *, fetch: Callable[..., str] = fetch_sis
             progress_every: int = 100) -> dict[str, int]:
     """종목마다 2006~ 네이버 수정주가를 받아 ``daily_bars_delisted_naver`` 에 적재한다.
 
-    빈 응답(네트워크 실패)은 표시하지 않아 다음 실행에 다시 받고, 응답이 온 코드만 ``backfill_markers`` 에 남긴다.
+    빈 응답(네트워크 실패)·siseJson 모양이 아닌 응답(차단 페이지)은 표시하지 않아 다음 실행에 다시 받고, 응답이 온 코드만 ``backfill_markers`` 에 남긴다.
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -151,8 +152,8 @@ def collect(con: Any, codes: list[str], *, fetch: Callable[..., str] = fetch_sis
     t0 = time.time()
     for i, code in enumerate(codes, 1):
         body = fetch(code, start=START)
-        if not body:
-            stats["failed"] += 1                     # 네트워크 실패 — 표시하지 않아 다음에 다시 받는다
+        if not is_sise_body(body):
+            stats["failed"] += 1                     # 요청 실패·차단 페이지 — 표시하지 않아 다음에 다시 받는다
         else:
             rows = to_records(body, code)
             if rows:
@@ -204,6 +205,7 @@ def main() -> int:
     print(f"DONE {stats}", flush=True)
     if codes and stats["with_data"] == 0:
         raise RuntimeError("대상은 있는데 자료가 한 종목도 없다 — 네이버 응답을 확인")
+    check_transient(stats["failed"], stats["codes"])
     return 0
 
 

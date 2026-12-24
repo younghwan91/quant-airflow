@@ -138,6 +138,22 @@ def test_get_json_retries_429_and_5xx_then_raises_transient_but_404_is_none(monk
     assert nm.get_json("/x", retries=3) is None and calls == [404]   # 진짜 자료 없음은 그대로 None, 재시도 없음
 
 
+def test_get_json_treats_refusal_as_failure_not_as_missing_data(monkeypatch):
+    """400·401·403 을 None 으로 넘기면 목표가 NULL 행·마커로 굳는다 — 재시도 없이 바로 예외."""
+    import pytest
+    for code in (400, 401, 403):
+        calls = []
+
+        def refuse(req, timeout, code=code, calls=calls):
+            calls.append(code)
+            raise _http_error(code)
+
+        monkeypatch.setattr(nm.urllib.request, "urlopen", refuse)
+        with pytest.raises(nm.NaverTransientError, match=str(code)):
+            nm.get_json("/x", retries=3)
+        assert len(calls) == 1
+
+
 def _transient_for(*ids):
     def get(path):
         if path.startswith("/research/company"):
