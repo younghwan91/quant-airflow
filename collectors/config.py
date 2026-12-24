@@ -117,19 +117,28 @@ def mask_dsn(dsn: str | None) -> str:
     return _DSN_RE.sub(lambda m: f"{m['head']}***{m['tail']}", str(dsn or ""))
 
 
-# `api_key=` / `apikey=` / `token=` 를 쿼리스트링에서 가린다. Sharadar 직판은 키를
-# URL 파라미터로 받는데, requests 의 HTTPError 메시지가 `resp.url` 을 통째로
-# 담으므로 4xx/5xx 한 번이면 트레이스백에 키가 평문으로 남는다.
-_QUERY_SECRET_RE = re.compile(r"(?i)\b(api_?key|token)=([^&\s\"']+)")
+#: 값이 비밀인 파라미터·필드 이름. DART 는 ``crtfc_key``, 키움은 ``appkey``·``secretkey``·``token``, Sharadar 는 ``api_key``.
+_SECRET_NAMES = r"(?:crtfc_?key|(?:api|app|auth|secret|service)[_-]?key|app_?secret|(?:access_?)?token)"
+# HTTP 오류·재시도 경고는 요청 URL 을 통째로 담는다 — 4xx/5xx 한 번이면 쿼리의 키가 평문으로 남는다. DART 의 ``crtfc_key`` 가
+# 여기 없어서 옛 krx-fundamentals-client(핀 0f2a1ad)의 재시도 경고가 키를 태스크 로그에 찍을 수 있었다(2026-12-24, 유출 0건).
+_SECRET_RES = (
+    re.compile(rf"(?i)(\b\w*{_SECRET_NAMES}=)[^&\s\"']+"),                       # ?crtfc_key=…
+    re.compile(rf"(?i)([\"']\w*{_SECRET_NAMES}[\"']\s*:\s*[\"'])[^\"']+"),       # {'crtfc_key': '…'} · JSON 본문
+    re.compile(r"(?i)(\bbearer\s+)[a-z0-9._~+/=-]{8,}"),                       # Authorization 헤더
+    re.compile(r"(?i)(discord(?:app)?\.com/api/webhooks/\d+/)[^\s\"']+"),     # 웹훅 URL 은 경로가 비밀이다
+)
 
 
 def mask_secrets(text: str | None) -> str:
-    """로그로 흘려보내기 전 DSN 비밀번호와 URL 쿼리의 API 키를 함께 가린다.
+    """로그·알림으로 내보내기 전 DSN 비밀번호, API 키·토큰, 웹훅 URL 을 가린다.
 
     Args:
         text: 가릴 문자열. ``None`` 이면 빈 문자열로 본다.
 
     Returns:
-        DSN 비밀번호와 ``api_key=``/``apikey=``/``token=`` 값을 ``***`` 로 바꾼 문자열.
+        비밀 값만 ``***`` 로 바꾼 문자열(이름은 남긴다).
     """
-    return _QUERY_SECRET_RE.sub(lambda m: f"{m[1]}=***", mask_dsn(text))
+    masked = mask_dsn(text)
+    for pattern in _SECRET_RES:
+        masked = pattern.sub(r"\1***", masked)
+    return masked
