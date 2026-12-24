@@ -548,6 +548,124 @@ def _known_bad(con: Any, periods: list[tuple[int, int]]) -> set[tuple[str, str]]
     return bad
 
 
+#: 그 종목 다른 분기 규모의 중앙값에서 이 배수를 벗어나면 단위 오류로 본다(023·``dart_shares.UNIT_ERROR_RATIO`` 와 같은 값).
+SCALE_ERROR_RATIO = 500
+#: 이미 아는 같은 숫자의 정확히 1,000^k 배로 확인된 행은 이만큼만 벗어나도 단위 오류다(096040 2025Q3, 매출이 준 해의 ×1,000).
+CONFIRMED_SCALE_RATIO = 30
+#: 비교할 다른 분기가 이보다 적으면 판정하지 않는다 — 그중 하나가 틀린 값이면 맞는 행을 버린다(323350, 2행일 때 실측).
+MIN_SCALE_REFS = 3
+
+
+def _thousands(new: list[float | None], old: list[float | None]) -> float | None:
+    """같은 숫자여야 할 두 벌이 모두 같은 1,000^k 배(±10%)면 그 배수, 아니면 ``None``.
+
+    Args:
+        new: 이번에 받은 값들.
+        old: 이미 아는 같은 항목 값들.
+
+    Returns:
+        1e3·1e6·1e-3·1e-6 중 하나, 배수가 아니거나 견줄 값이 없으면 ``None``.
+    """
+    ratios = [abs(n / o) for n, o in zip(new, old) if n and o]
+    return next((k for k in (1e3, 1e6, 1e-3, 1e-6) if ratios and all(0.9 <= r / k <= 1.1 for r in ratios)), None)
+
+
+def _scale_error(period: str, values: tuple[float | None, ...],
+                 known: dict[str, tuple[float | None, ...]]) -> float | None:
+    """단위 오류로 보이는 행이면 평소 규모 대비 배수, 아니면 ``None``.
+
+    규모 = 당기 순이익·매출·영업이익 절대값 중 최대 — 매출이 거의 없던 회사의 첫 매출이나 적자 전환처럼 한 항목만
+    튀는 진짜 변화는 안 걸린다. **매출이 있는 분기끼리, 없는 분기끼리** 견준다: 스팩은 합병하면 규모가 1,000배로 뛴다.
+    위로는 모든 값이 1,000 의 배수일 때만, 아래로는 매출이 있을 때만 본다(스팩의 몇백만 원은 진짜다).
+
+    Args:
+        period: ``"YYYYQn"``.
+        values: 순이익·전년, 매출·전년, 영업이익·전년 6-튜플.
+        known: 그 종목의 ``{period: 6-튜플}``. 같은 분기가 있으면 이전 판으로 본다.
+
+    Returns:
+        규모 / 중앙값, 단위 오류가 아니거나 판정할 수 없으면 ``None``.
+    """
+    current, prior = list(values[0::2]), list(values[1::2])
+    size = max((abs(v) for v in current if v), default=0.0)
+    has_revenue = bool(values[2])
+    refs = sorted(
+        s for p, old in known.items() if p != period and bool(old[2]) == has_revenue
+        and (s := max((abs(v) for v in old[0::2] if v), default=0.0)))
+    if not size or len(refs) < MIN_SCALE_REFS:
+        return None
+    ratio = size / refs[len(refs) // 2]
+    up = ratio > 1 and all(v % 1000 == 0 for v in current if v)
+    if not up and not (ratio < 1 and has_revenue):
+        return None
+    off = max(ratio, 1 / ratio)
+    if off >= SCALE_ERROR_RATIO:
+        return ratio
+    year, quarter = int(period[:4]), period[4:]
+    same, before, after = (known.get(p) for p in (period, f"{year - 1}{quarter}", f"{year + 1}{quarter}"))
+    confirmed = (
+        _thousands(current, list(same[0::2])) if same else None,        # 같은 분기의 이전 판
+        _thousands(prior, list(before[0::2])) if before else None,      # 이 공시의 전년 동기 = 작년 행의 당기
+        _thousands(current, list(after[1::2])) if after else None)      # 이 공시의 당기 = 내년 행의 전년 동기
+    if off >= CONFIRMED_SCALE_RATIO and any(k and (k > 1) == (ratio > 1) for k in confirmed):
+        return ratio
+    return None
+
+
+def drop_scale_errors(
+    rows: list[tuple], known: dict[str, dict[str, tuple[float | None, ...]]],
+) -> tuple[list[tuple], list[tuple[tuple, float]]]:
+    """(남길 행, 버린 (행, 배수)) — 회사가 단위를 잘못 적어 낸 공시를 적재 전에 뺀다.
+
+    2026-10-12·15 정정 재조회가 002880·250030 2026Q2 를 ×1,000 으로 넣었고 다음 정정까지 한 달 넘게 최신 판이었다.
+    나눠서 고치지 않는다(023 과 같은 이유 — 틀린 값보다 없는 값). 버린 분기는 다음 실행이 다시 묻는다.
+    실측(2026-12-24): 기존 96,615행에 걸면 8행(전부 단위 오류), 023 이 손으로 가려낸 20행을 모두 잡는다.
+
+    Args:
+        rows: ``(code, period, avail, knowledge_date, *6값)`` 행들.
+        known: ``{code: {period: 6-튜플}}``(:func:`_known_figures`). 같은 묶음의 다른 분기도 함께 견준다.
+
+    Returns:
+        ``(남길 행, [(버린 행, 평소 규모 대비 배수)])`` — 입력 순서 유지.
+    """
+    batch: dict[str, dict[str, tuple[float | None, ...]]] = {}
+    for r in rows:
+        batch.setdefault(r[0], {})[r[1]] = r[4:]
+    keep, dropped = [], []
+    for r in rows:
+        code, period = r[0], r[1]
+        have = known.get(code, {})
+        refs = {**{p: v for p, v in batch[code].items() if p != period}, **have}
+        ratio = _scale_error(period, r[4:], refs)
+        if ratio is None:
+            keep.append(r)
+        else:
+            dropped.append((r, ratio))
+    return keep, dropped
+
+
+def _known_figures(con: Any, codes: set[str]) -> dict[str, dict[str, tuple[float | None, ...]]]:
+    """``earnings`` 에 있는 그 종목들의 분기별 최신 판 6값.
+
+    Args:
+        con: ``storage.connect()`` 연결.
+        codes: 종목코드 집합.
+
+    Returns:
+        ``{code: {period: (순이익, 전년, 매출, 전년, 영업이익, 전년)}}``.
+    """
+    if not codes:
+        return {}
+    from .storage import fetchall
+    out: dict[str, dict[str, tuple[float | None, ...]]] = {}
+    for code, period, *values in fetchall(
+            con, "SELECT code, period, netinc, netinc_prior, revenue, revenue_prior, op_income, op_income_prior "
+                 "FROM earnings ORDER BY knowledge_date"):
+        if code in codes:
+            out.setdefault(code, {})[period] = tuple(values)   # 뒤에 오는 늦은 판이 이긴다
+    return out
+
+
 def _filed_dates(con: Any, periods: list[tuple[int, int]]) -> dict[tuple[str, str], str]:
     """``earnings_disclosures`` periodic(사업·반기·분기보고서) 원본 접수일 — ``--knowledge-date avail`` 의 하한.
 
@@ -721,13 +839,15 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
         done_periods: set[tuple[str, str]] = set()
         filed_dates: dict[tuple[str, str], str] = {}
         december: dict[str, bool] | None = None
+        blocked: set[tuple[str, str]] = set()
         if args.db_table and periods:
             ph, ph_params = _period_placeholders(periods)
             existing = pd.read_sql_query(
                 f"SELECT DISTINCT code, period FROM earnings WHERE period IN ({ph})",  # noqa: S608 — 자리표시자만 조립
                 con, params=ph_params)
             done_periods = set(zip(existing["code"], existing["period"]))
-            done_periods |= _known_bad(con, periods)   # 단위 오류로 뺀 분기는 다시 받지 않는다(023·025)
+            blocked = _known_bad(con, periods)   # 단위 오류로 뺀 분기는 다시 받지 않는다(023·025)
+            done_periods |= blocked
             if args.knowledge_date == "avail":
                 # 늦게 낸 실적에 법정 마감일(avail)을 찍지 않도록 실제 접수일을 하한으로(M-01)
                 filed_dates = _filed_dates(con, periods)
@@ -744,6 +864,7 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
             refetch, corrections_failure = await _corrected_filings(
                 scrapers, keys, [0], {f"{y}Q{q}" for y, q in periods},
                 days=args.corrections_days, today=today)
+            refetch -= blocked   # 정정공시도 같은 틀린 단위로 온다(008700 2026Q2, 2026-10-12 재유입)
             print(f"정정공시 {len(refetch)}건 재조회 (최근 {args.corrections_days}일, "
                   f"이미 수집분 {len(refetch & done_periods)}건)", flush=True)
             done_periods -= refetch
@@ -766,7 +887,11 @@ async def _run(args: argparse.Namespace, keys: list[str], con: Any,
                 knowledge_date=args.knowledge_date, failures=failures, filed_dates=filed_dates,
                 december=december)
             from .storage import upsert_earnings
-            # rows=받아온 행, written=실제로 쓴 행(값이 같은 재조회분은 upsert 가 건너뜀)
+            rows, dropped = drop_scale_errors(rows, _known_figures(con, {r[0] for r in rows}))
+            for r, ratio in dropped:
+                print(f"⚠️ {r[0]} {r[1]}: 순이익 {r[4]} 매출 {r[6]} 영업이익 {r[8]} — 평소 규모의 {ratio:.3g}배, "
+                      "단위 오류로 보고 버린다", flush=True)
+            # rows=받아온 행(단위 오류 뺀), written=실제로 쓴 행(값이 같은 재조회분은 upsert 가 건너뜀)
             written = upsert_earnings(con, rows)
             con.close()
             print(f"DONE rows={len(rows)} written={written} (multi-batch)", flush=True)
