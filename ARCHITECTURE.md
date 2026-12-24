@@ -36,9 +36,8 @@ TimescaleDB → 읽는 레포)와 시간표·호출 관계·외부 의존을 한
 - 소스 호출·파싱은 클라이언트 라이브러리에 두고 `collectors/` 는 조립·적재만 한다(`CLAUDE.md` §3). 다만 네이버·KRX·
   wiseindex 처럼 전용 라이브러리가 없는 원천은 수집기가 직접 HTTP 를 부른다(`dags/weekly_delisted_stocks.py`·
   `dags/weekly_wics.py`·`dags/daily_index_notices.py` docstring).
-- 라이브러리 버전은 이미지에 구워진다 — `kiwoom-client>=0.4.0`, `krx-news-client` 는 커밋 SHA 핀,
-  `krx-fundamentals-client` 는 `@main`, `krx-quant-core==0.6.2`(swing-it `price_adjust` 용), `anthropic>=1.4.0`
-  (`docker/requirements.txt`). 라이브러리 변경은 이미지 재빌드 전엔 들어오지 않는다(`CLAUDE.md` §3).
+- 라이브러리 버전은 이미지에 구워진다 — 정본은 `docker/requirements.txt`(`kiwoom-client`·`krx-quant-core` 는 버전 핀,
+  `krx-news-client`·`krx-fundamentals-client` 는 커밋 SHA 핀). 라이브러리 변경은 이미지 재빌드 전엔 들어오지 않는다(`CLAUDE.md` §3).
 - 쓰기 경로는 이 레포 하나다. 예외는 같은 DB 에 다른 레포가 DDL 을 갖고 쓰는 테이블 — `ticks`·`minute_bars`·
   `quotes`·`quote_events`·`vi_events`·`theme_*`(scalp-it), `kqc_runs`(krx-quant-core)(`CLAUDE.md` §2).
 - `daily_bars_adjusted` 는 이 레포 코드가 아니라 swing-it 작업 트리의 `swing_it.price_adjust` 가 만든다
@@ -89,9 +88,9 @@ swing-it 코드를 부르는 태스크 셋은 `cwd="/opt/swing-it"`, `PYTHONPATH
 (`docs/operations.md`). 모두 `catchup=False`·`max_active_runs=1`. `airflow-init` 이 기동마다 `dags/*.py` 를 전부
 unpause 하므로 끄는 상태는 `schedule=None` 으로 코드에 둔다(`CLAUDE.md` §4, `docker-compose.airflow.yml`).
 
-주의 — 스케줄은 KST 지만 **컨테이너 시계는 UTC** 다(`TZ` 미설정). 수집기 안의 `datetime.now()`·`date.today()` 는 UTC 날짜를
-돌려주므로 09:00 KST 전에 도는 태스크는 전날 날짜를 본다. `premarket_news_judgment`(08:45)의 `knowledge_date` 가 이 때문에
-하루 이르다 — [`AUDIT_MASTER.md`](AUDIT_MASTER.md) C-01.
+컨테이너 시계도 KST 다(`docker-compose.airflow.yml` 의 `TZ: Asia/Seoul`, 2026-12-07 부터) — 수집기의 `datetime.now()`·
+`date.today()` 는 KST 날짜를 준다. **DB 세션은 UTC** 라 SQL 의 `current_date` 와 시간대 없는 날짜 ↔ `timestamptz` 비교는
+UTC 기준이다. 경계 시각에는 `+09:00` 을 붙이고, KST 벽시계를 담은 `timestamp` 열(`ticks.ts` 등)에는 붙이지 않는다.
 
 ### 3.1 하루 흐름
 
