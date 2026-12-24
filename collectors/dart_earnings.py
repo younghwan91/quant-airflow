@@ -226,6 +226,10 @@ async def _fetch_with_rotation(
             print(f"DART 키 일한도(020) 도달 → 키{ki[0] + 1}로 로테이션 (fnlttSinglAcnt)", flush=True)
 
 
+#: DART 가 아무 status 도 안 줬는데 배치가 통째로 빈 경우의 실패 사유(:func:`_fetch_multi_with_rotation`).
+NO_RESPONSE = "응답없음"
+
+
 async def _fetch_multi_with_rotation(
     scrapers: dict[str, DartScraper], keys: list[str], ki: list[int],
     tickers: list[str], year: int, quarter: int,
@@ -239,6 +243,10 @@ async def _fetch_multi_with_rotation(
     reported as a quiet success (see :func:`collect_all_financials_batched`'s
     docstring for the incident this guards against).
 
+    **통신 실패도 실패로 센다.** 설치된 클라이언트(핀 0f2a1ad)는 타임아웃·연결 오류를 삼키고 ``on_status`` 를 안 부른다 —
+    배치 하나(100종목)가 빠져도 ``DONE``·exit 0 이었다. 미제출이면 013 이 오므로, 013 없이 전부 ``None`` 인 배치는
+    :data:`NO_RESPONSE` 다. 값이 아니라 재무제표 객체로 본다 — 000 인데 아는 계정이 없는 배치는 정상이다.
+
     Args:
         scrapers: ``{key: DartScraper(key)}``.
         keys: DART API 키 순서.
@@ -248,15 +256,15 @@ async def _fetch_multi_with_rotation(
         quarter: 1~4 분기.
 
     Returns:
-        ``({종목코드: 6-튜플}, 첫 실패 status 또는 None)``. 모든 키가 020 이면 all-``None`` 과 ``"020"``.
+        ``({종목코드: 6-튜플}, 첫 실패 status 또는 None)``. 모든 키가 020 이면 all-``None`` 과 ``"020"``,
+        status 없이 all-``None`` 이면 :data:`NO_RESPONSE`.
     """
     report_type = QUARTER_REPORT_TYPE[quarter]
     statuses: list[str] = []
 
     def on_status(status: str, _context: str) -> None:
-        """013(미제출, 정상)이 아닌 DART status 를 모은다."""
-        if status != "013":
-            statuses.append(status)
+        """000 이 아닌 DART status 를 모은다(013 은 미제출, 정상)."""
+        statuses.append(status)
 
     while True:
         scraper = scrapers[keys[ki[0]]]
@@ -272,7 +280,9 @@ async def _fetch_multi_with_rotation(
             print(f"DART 키 일한도(020) 도달 → 키{ki[0] + 1}로 로테이션 (fnlttMultiAcnt)", flush=True)
             statuses = []
 
-    failure = statuses[0] if statuses else None
+    failure = next((status for status in statuses if status != "013"), None)
+    if not statuses and all(stmt is None for stmt in result.values()):
+        failure = NO_RESPONSE
     six_tuples = {ticker: _statement_to_tuple(stmt) for ticker, stmt in result.items()}
     return six_tuples, failure
 

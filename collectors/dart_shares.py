@@ -91,6 +91,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sys
 import time
 from collections import Counter
 from collections.abc import Iterable
@@ -429,6 +430,23 @@ def _read_ledger(path: str | Path) -> list[dict]:
     return read_jsonl(p) if p.exists() else []
 
 
+def dart_was_silent(results: Iterable[tuple[str, YearResult]], corp_map: dict[str, str]) -> bool:
+    """조회가 전부 ``no_value`` 인데 DART 가 정상으로 답한 흔적(값·013)이 하나도 없는가 — 장애로 본다.
+
+    설치된 클라이언트(핀 0f2a1ad)는 통신 오류와 빈 corpCode(2026-10-09)를 삼켜 전부 ``no_value`` 로 온다. 매핑이 있으면
+    거기 없는 종목(우선주 등)은 세지 않는다 — 원래 답이 없다.
+
+    Args:
+        results: ``(code, 그 (종목, 연도) 결과)`` 들.
+        corp_map: 받은 ``{stock_code: corp_code}``(비었으면 매핑부터 실패다).
+
+    Returns:
+        장애로 봐야 하면 참.
+    """
+    asked = [r for code, r in results if not corp_map or code in corp_map]
+    return bool(asked) and all(r.status == "no_value" and NO_FILING_STATUS not in r.statuses for r in asked)
+
+
 async def _run(args: argparse.Namespace) -> int:
     """기본 조회 경로 — 대상 (종목, 연도) 를 세고 연도별 주식수를 받아 쓴다(``--dry-run`` 이면 쓰지 않는다).
 
@@ -436,7 +454,7 @@ async def _run(args: argparse.Namespace) -> int:
         args: CLI 인자.
 
     Returns:
-        종료 코드 — 0 완료, 2 모든 키 일한도로 중간에 멈춤.
+        종료 코드 — 0 완료, 1 DART 가 한 번도 답하지 않음(:func:`dart_was_silent`), 2 모든 키 일한도로 중간에 멈춤.
 
     Raises:
         SystemExit: DART 키가 없을 때.
@@ -489,6 +507,7 @@ async def _run(args: argparse.Namespace) -> int:
     written = 0
     t0 = time.time()
     exit_code = 0
+    answers: list[tuple[str, YearResult]] = []
     today = time.strftime("%Y-%m-%d")
     try:
         for i, (code, years) in enumerate(targets, 1):
@@ -500,6 +519,7 @@ async def _run(args: argparse.Namespace) -> int:
                 exit_code = 2
                 break
             tally.update(r.status for r in results)
+            answers += [(code, r) for r in results]
             if ledger:
                 ledger.writelines(_ledger_line(code, r) for r in results)
                 ledger.flush()
@@ -537,6 +557,11 @@ async def _run(args: argparse.Namespace) -> int:
 
     con.close()
     print(f"DONE targets={len(targets)}종목 {dict(tally)} 기록={written}행", flush=True)
+    corp_map = {code: corp for scraper in scrapers.values() for code, corp in scraper.get_corp_map().items()}
+    if not exit_code and dart_was_silent(answers, corp_map):
+        print(f"❌ DART 가 한 번도 답하지 않았다(corp_map {len(corp_map)}, 전부 no_value) — 통신·corpCode 장애",
+              file=sys.stderr, flush=True)
+        return 1
     return exit_code
 
 

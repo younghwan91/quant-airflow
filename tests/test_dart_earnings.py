@@ -307,6 +307,25 @@ def test_fetch_multi_no_rotation_when_all_keys_exhausted(monkeypatch):
     assert failure == "020"
 
 
+@pytest.mark.parametrize(("statuses", "stmt", "expected"), [
+    ([], None, dart_earnings.NO_RESPONSE),     # 타임아웃 — 클라이언트가 삼키고 아무 status 도 안 준다
+    (["013"], None, None),                     # 이 배치엔 낸 회사가 없다
+    ([], _stmt(), None),                       # 000 인데 아는 계정이 없다(2016Q3 등 백필에서 흔하다)
+    (["800"], None, "800"),
+])
+def test_fetch_multi_reports_a_silent_batch_as_a_failure(monkeypatch, statuses, stmt, expected):
+    async def fake(self, tickers, year, report_type, on_status=None):
+        for status in statuses:
+            on_status(status, "ctx")
+        return {"005930": stmt, "000660": None}
+
+    monkeypatch.setattr(DartScraper, "fetch_financials_batch", fake)
+    out, failure = _run(_fetch_multi_with_rotation(
+        {"k1": DartScraper(api_key="k1")}, ["k1"], [0], ["005930", "000660"], 2023, 1))
+    assert out == {"005930": (None,) * 6, "000660": (None,) * 6}
+    assert failure == expected
+
+
 def test_collect_all_financials_batched_chunks_by_batch_size_and_skips_done_periods():
     # 4개 종목 중 1개는 done_periods라 배치대상에서 먼저 빠지고, 남은 3개가
     # batch_size=2로 2개 배치(2+1)로 분할돼야 한다. 레주메(완료분 재수집 안 함)도 확인.
