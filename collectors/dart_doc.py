@@ -1525,6 +1525,32 @@ class Shares:
     asof_inferred: bool = False
 
 
+#: 주식수 표의 단위 — '(단위 : 천주)'·'(단위 : 원, 주)'. '주당'·'주식' 의 '주' 는 단위가 아니다.
+_SHARE_UNIT_RE = re.compile(r"단\s*위\s*[:：]?\s*[^)\]]{0,15}?(백\s*만|십\s*만|만|천)?\s*주(?!\s*당|식)")
+_SHARE_UNIT_MULT = {"": 1, "천": 1_000, "만": 10_000, "십만": 100_000, "백만": 1_000_000}
+#: 단위를 곱해 이 수를 넘으면 머리의 단위가 틀린 것으로 보고 곱하지 않는다. 실측(2026-12-24, 2007~2015 원문): 천주·백만주로
+#: 낸 표 232건은 곱해서 최대 8,500만 주, '천주' 라 써 놓고 주 단위로 적은 표(000520·023450·007150·220100)는 모두 10억 주를 넘는다.
+MAX_SCALED_SHARES = 1_000_000_000
+
+
+def _share_unit(texts: list[str], largest: int) -> int:
+    """주식수 표의 단위 배수(005500 2007 사업보고서 '(단위 : 천주)' 2,500 = 250만 주).
+
+    Args:
+        texts: 단위를 찾을 글자 — 표에 가까운 것부터. 한 글자 안에서는 마지막 표기를 쓴다.
+        largest: 표의 가장 큰 주식수 — 곱해서 ``MAX_SCALED_SHARES`` 를 넘으면 1.
+
+    Returns:
+        배수. 단위 표기가 없으면 1.
+    """
+    for text in texts:
+        units = _SHARE_UNIT_RE.findall(text)
+        if units:
+            mult = _SHARE_UNIT_MULT[re.sub(r"\s", "", units[-1])]
+            return mult if largest * mult <= MAX_SCALED_SHARES else 1
+    return 1
+
+
 def _share_cols(g: list[list[Cell | None]], upto: int) -> dict[int, str]:
     """머리 행에서 열 → '보통주'|'우선주'|'종류'|'합계'.
 
@@ -1553,7 +1579,9 @@ def _share_cols(g: list[list[Cell | None]], upto: int) -> dict[int, str]:
 
 
 def extract_shares(blocks: list[Block], pend: date | None = None) -> Shares | None:
-    """``Ⅳ. 발행주식의 총수`` 행 → 보통주·우선주·합계. 첫 번째로 찾은 표를 쓴다.
+    """``Ⅳ. 발행주식의 총수`` 행 → 보통주·우선주·합계(주 단위). 첫 번째로 찾은 표를 쓴다.
+
+    보통주 0 은 값이 아니라 '모름' 이다(D-2) — 합계도 0 이면 그 표를 건너뛰고 다음 표·의결권 현황 표를 본다.
 
     Args:
         blocks: 문서 블록.
@@ -1604,16 +1632,20 @@ def extract_shares(blocks: list[Block], pend: date | None = None) -> Shares | No
                 v = parse_number(cell.text)
                 if v is not None:
                     vals[cols[c]] = vals.get(cols[c], 0) + int(v) if cols[c] != "합계" else int(v)
-        common = vals.get("보통주")
+        common = vals.get("보통주") or None
         pref = None
         if "우선주" in vals or "종류" in vals:
             pref = vals.get("우선주", 0) + vals.get("종류", 0)
         total = vals.get("합계")
         if total is None and common is not None:
             total = common + (pref or 0)
-        if common is None and total is None:
+        if common is None and not total:
             continue
-        ctx = " ".join(_context_text(blocks, i, 4)) + " " + " ".join(c.text for r in b.table.rows[:2] for c in r)
+        near = _context_text(blocks, i, 4)
+        head = " ".join(c.text for r in g[:row_idx] for c in r if c is not None)
+        unit = _share_unit([head, *reversed(near)], max(common or 0, pref or 0, total or 0))
+        common, pref, total = (None if v is None else v * unit for v in (common, pref, total))
+        ctx = " ".join(near) + " " + " ".join(c.text for r in b.table.rows[:2] for c in r)
         asof = None
         m = _ASOF_RE.search(ctx) or _BASEDATE_RE.search(ctx)
         if m:
@@ -1647,11 +1679,13 @@ def _shares_from_voting_table(blocks: list[Block], pend: date | None) -> Shares 
             num = next((parse_number(c.text) for c in line[1:] if c is not None and parse_number(c.text) is not None), None)
             if kind and kind not in vals:
                 vals[kind] = int(num or 0)
-        if "보통주" not in vals:
+        if not vals.get("보통주"):  # 숫자가 없거나 0 — 모름이다(D-2)
             continue
-        common = vals["보통주"]
-        pref = sum(v for k, v in vals.items() if k != "보통주")
-        ctx = " ".join(_context_text(blocks, i, 3)) + " " + " ".join(c.text for r in b.table.rows[:1] for c in r)
+        near, head = _context_text(blocks, i, 3), " ".join(c.text for r in b.table.rows[:1] for c in r)
+        unit = _share_unit([head, *reversed(near)], max(vals.values()))
+        common = vals["보통주"] * unit
+        pref = sum(v for k, v in vals.items() if k != "보통주") * unit
+        ctx = " ".join(near) + " " + head
         m = _ASOF_RE.search(ctx) or _BASEDATE_RE.search(ctx) or re.search(_DATE, ctx)
         asof = _mkdate(*m.group(1, 2, 3)) if m else None
         return Shares(common, pref, common + pref, asof, "voting", asof_inferred=asof is None)

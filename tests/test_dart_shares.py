@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 from datetime import date
@@ -144,6 +145,41 @@ def test_quota_exhausted_raises_not_empty(monkeypatch):
     with pytest.raises(DartQuotaExceededError):
         _run(ds.shares_series({"only": DartScraper(api_key="only")}, ["only"], "005930", [2020], ki=ki, sleep=0))
     assert ki[0] == 0
+
+
+def _yr(status, *statuses):
+    return ds.YearResult(2020, status, None, tuple(statuses))
+
+
+@pytest.mark.parametrize(("results", "corp_map", "silent"), [
+    ([("A", _yr("no_value")), ("B", _yr("no_value"))], {}, True),                    # 빈 corpCode(2026-10-09)
+    ([("A", _yr("no_value")), ("B", _yr("no_value"))], {"A": "1", "B": "2"}, True),  # 매핑은 받고 조회가 전부 타임아웃
+    ([("A", _yr("no_value", "800", "800", "800", "800"))], {"A": "1"}, True),        # 시스템 점검
+    ([("A", _yr("no_value")), ("B", _yr("no_filing", *["013"] * 4))], {"A": "1", "B": "2"}, False),
+    ([("A", _yr("no_value", "013", "013", "013"))], {"A": "1"}, False),              # 답은 왔고 값만 못 읽었다
+    ([("A", _yr("no_value"))], {"B": "2"}, False),                                   # 우선주 — 매핑에 원래 없다
+    ([], {}, False),
+])
+def test_dart_was_silent(results, corp_map, silent):
+    assert ds.dart_was_silent(results, corp_map) is silent
+
+
+def test_run_fails_when_dart_never_answers(tmp_path, monkeypatch, capsys):
+    """매핑이 비면 클라이언트는 묻지도 않고 None 을 준다 — 전 종목 no_value 인데 exit 0 이었다."""
+    path = tmp_path / "t.db"
+    con = connect(path)
+    _bars(con, ("A", "2020-06-03", "naver"), ("B", "2020-06-03", "naver"))
+    con.close()
+
+    async def none(self, ticker, year, on_status=None):
+        return None
+
+    monkeypatch.setattr(DartScraper, "fetch_shares_outstanding", none)
+    monkeypatch.setenv("DART_API_KEY", "k")
+    args = argparse.Namespace(key_env="DART_API_KEY", db=str(path), listed=False, from_year=None, to_year=None,
+                              refetch=False, ledger=None, limit=0, dry_run=False, sleep=0)
+    assert _run(ds._run(args)) == 1
+    assert "no_value" in capsys.readouterr().err
 
 
 def _bars(con, *rows):
