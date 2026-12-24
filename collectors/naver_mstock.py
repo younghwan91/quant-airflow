@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -55,6 +56,24 @@ RESEARCH_COLUMNS = ["research_id", "code", "item_name", "broker", "write_date", 
                     "opinion", "goal_price", "prev_goal_price", "price_at_write", "attach_url", "source"]
 TRANSIENT_STATUS = (408, 429)  # 4xx 지만 "요청이 틀렸다" 가 아니라 "지금은 안 된다" — 재시도 대상
 MAX_TRANSIENT_RATIO = LIMITS.sweep.max_fail_ratio  # 0.2 — 키움 스윕(kiwoom_cli.sweep_exit_code)과 같은 문턱
+
+
+#: 주식 종목코드 — 숫자 6자리, 또는 2024년부터 새 상장에 붙는 영숫자 코드(``0009K0``). 영숫자는 끝이 0 인 보통주만
+#: 받는다: 옛 우선주 코드(``02313A``·``45014K``)는 글자로 끝난다. ``isdigit()`` 로 거르던 동안 새 코드 상장 78종목이
+#: 리포트·수급 수집에서 통째로 빠져 있었다(2026-12-24 실측 0건).
+STOCK_CODE = re.compile(r"[0-9]{6}|[0-9][0-9A-Z]{4}0")
+
+
+def is_stock_code(code: str | None) -> bool:
+    """``STOCK_CODE`` 모양인가.
+
+    Args:
+        code: 종목코드(``None`` 가능).
+
+    Returns:
+        숫자 6자리이거나 끝이 0 인 영숫자 6자리면 참.
+    """
+    return bool(STOCK_CODE.fullmatch(code or ""))
 
 
 class NaverTransientError(RuntimeError):
@@ -291,7 +310,7 @@ def fetch_recent_research(known: set[int], since: str, *, get: Callable[[str], A
         listed += len(items)
         for it in items:
             code = it.get("itemCode") or ""
-            if (it.get("writeDate") or "") < since or int(it["researchId"]) in known or not (len(code) == 6 and code.isdigit()):
+            if (it.get("writeDate") or "") < since or int(it["researchId"]) in known or not is_stock_code(code):
                 continue
             try:
                 detail = get(f"/research/stock/{code}/{it['researchId']}")
@@ -336,7 +355,7 @@ def run_daily(con: Any, *, days: int = 10, sleep: float = 0.2,
 
 
 def universe(con: Any) -> list[str]:
-    """수집 대상 코드 = ``stocks`` ∪ ``daily_bars_delisted_naver`` 중 6자리 숫자.
+    """수집 대상 코드 = ``stocks`` ∪ ``daily_bars_delisted_naver`` 중 주식 코드(``is_stock_code``).
 
     Args:
         con: ``storage.connect()`` 연결.
@@ -346,7 +365,7 @@ def universe(con: Any) -> list[str]:
     """
     listed = [r[0] for r in fetchall(con, "SELECT code FROM stocks")]
     delisted = [r[0] for r in fetchall(con, "SELECT DISTINCT code FROM daily_bars_delisted_naver")]
-    return sorted({c for c in listed + delisted if len(c) == 6 and c.isdigit()})
+    return sorted({c for c in listed + delisted if is_stock_code(c)})
 
 
 def run(con: Any, kind: str, codes: list[str], *, refetch: bool = False, sleep: float = 0.2) -> dict[str, int]:
