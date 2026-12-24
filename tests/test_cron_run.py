@@ -79,7 +79,7 @@ def test_alert_sh_respects_explicitly_empty_url_over_dotenv(tmp_path):
     for name in ("alert.py", "config.py", "settings.py", "__init__.py"):
         (fake / "collectors" / name).write_bytes((REPO / "collectors" / name).read_bytes())
     (fake / "scripts" / "alert.sh").write_bytes(ALERT_SH.read_bytes())
-    (fake / ".env").write_text('ALERT_WEBHOOK_URL="https://discord.test/real"\n', encoding="utf-8")
+    (fake / ".env").write_text('ALERT_WEBHOOK_URL="https://discord.test/real"\n', encoding="utf-8")   # allowlist-secret
     e = {"PATH": os.environ["PATH"], "ALERT_LOG": str(tmp_path / "a.log"), "ALERT_WEBHOOK_URL": ""}
     r = subprocess.run(["bash", str(fake / "scripts" / "alert.sh"), "info", "t"],
                        env=e, input="", capture_output=True, text=True)

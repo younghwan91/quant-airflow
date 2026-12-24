@@ -52,6 +52,28 @@ from .supply_demand import (
 # (메가배치)로 미루지 않는 이유도 그 둘과 같다: 크래시 손실을 최대 1청크로 제한한다.
 _CHUNK_SIZE = 100
 
+#: 일봉·수급 날짜를 맞대 보는 최대 창(달력일). ka10059 한 페이지가 100거래일이라 그 안에 넉넉히 든다 —
+#: 일봉(~600봉)에만 있는 더 오래된 날은 수급이 짧은 게 아니라 페이지 밖이다.
+_PAIR_WINDOW_DAYS = 100
+
+
+def unpaired_dates(bars: list[tuple], supply: list[tuple], since: str) -> list[str]:
+    """한 종목의 일봉·수급 중 한쪽에만 있는 완료일(``since`` 이후).
+
+    두 TR 은 같은 거래일을 준다 — 거래정지(거래량 0 행이 양쪽에 온다)·신규 상장 첫날도 그렇다. 2026-11-24~12-24 정규
+    런 45회 중 총 행 수가 어긋난 건 수급 요청이 실패한 종목 하나와 12-18 06:30 확정치 런(일봉 10,549 · 수급 2,638)뿐이다.
+    그 런은 수급이 종목당 하루뿐인데 초록으로 끝났다 — 어느 날 행인지 로그에 없어 12-17 이 확정됐는지 알 수 없다.
+
+    Args:
+        bars: ``daily_bars`` 레코드(``[1]`` = 날짜) — 진행 중인 오늘 행은 호출부가 이미 뺐다.
+        supply: ``supply_demand`` 레코드(``[1]`` = 날짜), 같은 조건.
+        since: 비교를 시작할 ``YYYYMMDD``(포함).
+
+    Returns:
+        어긋난 날짜 오름차순 리스트. 같으면 빈 리스트.
+    """
+    return sorted({r[1] for r in bars if r[1] >= since} ^ {r[1] for r in supply if r[1] >= since})
+
 
 def collect(
     api: KiwoomAPI,
@@ -87,14 +109,17 @@ def collect(
         progress_every: 진행 줄을 찍을 종목 간격.
 
     Returns:
-        ``done``·``skipped``·``failed``·``daily_rows``·``sd_rows`` 카운터. 종목별 예외
-        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다.
+        ``done``·``skipped``·``failed``·``empty``·``daily_rows``·``sd_rows`` 카운터. 종목별 예외
+        (``KiwoomAPIError`` 포함 모든 ``Exception``)는 삼키고 ``failed`` 로 센다. 두 응답의 완료일이
+        어긋난 종목(:func:`unpaired_dates`)도 ``failed`` 다 — 받은 행은 맞는 값이라 그대로 적재한다.
+        ``empty`` 는 ``done`` 중 날짜 있는 행이 하나도 없는 응답을 받은 종목 수다.
     """
     base_dt = time.strftime("%Y%m%d")
     # date_days_ago(=항상 날짜): 여기도 원래 days>0 가드가 없었다. daily_cutoff 와
     # 달리 sd_days=0 은 "창 없음"이 아니라 "오늘"이다.
     sd_cutoff = date_days_ago(sd_days)
     daily_cutoff = days_ago(daily_days)
+    pair_since = max(sd_cutoff, daily_cutoff, date_days_ago(_PAIR_WINDOW_DAYS))
     # --update 가 아니어도 미완성 봉(장 전·장중 오늘 날짜 행)은 쓰지 않는다 — 06:30 daily_finalize 가
     # 오늘 날짜 행을 써서 07:43 모의매매가 날짜를 하루 밀어 읽었다(last_complete_date docstring).
     market_latest = _market_latest_date(api, base_dt) if update else min(base_dt, last_complete_date())
@@ -107,7 +132,7 @@ def collect(
             f"📅 시장 최신 거래일: {market_latest} "
             f"(이미 최신: 일봉 {len(daily_current_codes):,} · 수급 {len(sd_current_codes):,})"
         )
-    stats = {"done": 0, "skipped": 0, "failed": 0, "daily_rows": 0, "sd_rows": 0}
+    stats = {"done": 0, "skipped": 0, "failed": 0, "empty": 0, "daily_rows": 0, "sd_rows": 0}
     started = time.monotonic()
     daily_buffer: list[tuple] = []
     sd_buffer: list[tuple] = []
@@ -132,6 +157,9 @@ def collect(
             stats["skipped"] += 1
             continue
         with isolate_failure(stats, stock):
+            bars: list[tuple] | None = None    # None = 이미 최신이라 안 불렀다
+            supply: list[tuple] | None = None
+            empty = False
             if not daily_current:
                 # 일봉 (ka10081) — own rate-limit bucket.
                 d_resp = api.chart.stock_daily_chart(
@@ -147,6 +175,7 @@ def collect(
                     and r["dt"] <= market_latest
                 ]
                 daily_buffer.extend(bars)
+                empty = not any(r.get("dt") for r in d_resp.get(_CHART_KEY) or [])
 
             if not sd_current:
                 # 수급 (ka10059) — separate TR, separate bucket (no extra throttle).
@@ -155,11 +184,19 @@ def collect(
                 )
                 # 일봉과 같은 가드 — 장중 catchup 이 진행 중인 오늘 행(수급 0)을 쓰면 16:00 까지
                 # MAX(date) 가 오늘이 된다(359410 첫 거래일 2026-11-02). 레코드[1] = date.
-                sd_buffer.extend(rec for rec in build_sd_records(code, s_resp, sd_cutoff)
-                                 if rec[1] <= market_latest)
+                supply = [rec for rec in build_sd_records(code, s_resp, sd_cutoff) if rec[1] <= market_latest]
+                sd_buffer.extend(supply)
+                empty = empty or not any(r.get("dt") for r in s_resp.get("stk_invsr_orgn") or [])
+            if bars is not None and supply is not None:
+                unpaired = unpaired_dates(bars, supply, pair_since)
+                if unpaired:
+                    raise RuntimeError(f"일봉·수급 완료일 {len(unpaired)}일이 어긋난다({unpaired[0]}~{unpaired[-1]})"
+                                       f" — 일봉 {len(bars)}행 수급 {len(supply)}행")
             stats["done"] += 1
+            stats["empty"] += empty
 
-        if stats["done"] % _CHUNK_SIZE == 0:
+        # done 만 세면 날짜가 어긋난 종목(행은 버퍼에 있다)이 이어질 때 종목마다 flush 한다
+        if (stats["done"] + stats["failed"]) % _CHUNK_SIZE == 0:
             flush()
 
         if i % progress_every == 0 or i == len(stocks):

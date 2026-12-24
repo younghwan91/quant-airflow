@@ -247,3 +247,91 @@ def test_update_does_not_write_todays_in_progress_supply_row(tmp_path, monkeypat
     dates = [r[0] for r in con.execute("SELECT date FROM supply_demand WHERE code = '359410'").fetchall()]
     assert live_day not in dates, "진행 중인 오늘 행을 썼다"
     assert done_day in dates, "완료된 거래일 행까지 버렸다"
+
+
+# ------------------------------------------------- 일봉·수급 날짜가 어긋나면 실패
+
+
+class _PairApi:
+    """종목코드 → (일봉 날짜들, 수급 날짜들) 을 주는 가짜 API."""
+
+    def __init__(self, by_code):
+        self.by_code = by_code
+        self.chart = self.stock_info = self
+
+    def stock_daily_chart(self, stk_cd, **kwargs):
+        return {"stk_dt_pole_chart_qry": _rows(*self.by_code[stk_cd][0])}
+
+    def investor_institution_by_stock(self, stk_cd, **kwargs):
+        return {"stk_invsr_orgn": [{"dt": d, "cur_prc": "100", "acc_trde_qty": "1"} for d in self.by_code[stk_cd][1]]}
+
+
+def _ago(n):
+    import datetime as dt
+
+    return (dt.date.today() - dt.timedelta(days=n)).strftime("%Y%m%d")
+
+
+def _sweep(monkeypatch, tmp_path, by_code, **kwargs):
+    """06:30 확정치 런 모양(오늘 행 버림)으로 ``collect`` 를 돌린다. ``(집계, 연결)``."""
+    import collectors.combined as cb
+    from collectors.storage import connect
+
+    monkeypatch.setattr(cb, "last_complete_date", lambda: _ago(1))
+    con = connect(str(tmp_path / "pair.db"))
+    stocks = [{"code": c, "name": f"종목{c}"} for c in by_code]
+    return cb.collect(_PairApi(by_code), con, stocks, **{"daily_days": 3, "sd_days": 3, **kwargs}), con
+
+
+@pytest.mark.parametrize("supply", [[0], [1], []], ids=["오늘 행뿐", "하루뿐", "빈 응답"])
+def test_short_supply_response_fails_the_stock_but_keeps_its_rows(monkeypatch, tmp_path, supply):
+    """2026-12-18 06:30: 일봉 10,549행 · 수급 2,638행(종목당 하루)인데 done=2638 로 초록이었다."""
+    from collectors.kiwoom_cli import sweep_exit_code
+
+    stats, con = _sweep(monkeypatch, tmp_path, {"005930": ([_ago(0), _ago(1), _ago(2)], [_ago(n) for n in supply])})
+
+    assert (stats["done"], stats["failed"]) == (0, 1) and sweep_exit_code(stats) == 1
+    assert {r[0] for r in con.execute("SELECT date FROM daily_bars")} == {_ago(1), _ago(2)}, "받은 일봉까지 버렸다"
+
+
+def test_missing_bars_fail_the_stock_too(monkeypatch, tmp_path):
+    stats, _ = _sweep(monkeypatch, tmp_path, {"005930": ([_ago(0)], [_ago(0), _ago(1)])})
+    assert stats["failed"] == 1
+
+
+def test_normal_shapes_are_not_failures(monkeypatch, tmp_path):
+    """신규 상장(양쪽에 오늘 행뿐·상장일부터), 창 밖의 오래된 일봉, 연휴로 창에 거래일이 없는 종목."""
+    from collectors.kiwoom_cli import sweep_exit_code
+
+    stats, _ = _sweep(monkeypatch, tmp_path, {
+        "000010": ([_ago(0)], [_ago(0)]),                            # 오늘이 첫 거래일
+        "000020": ([_ago(0), _ago(1)], [_ago(0), _ago(1)]),          # 어제가 첫 거래일
+        "000030": ([_ago(1), _ago(2), _ago(300)], [_ago(1), _ago(2)]),
+        "000040": ([_ago(8), _ago(9)], [_ago(8), _ago(9)]),          # 최근 3일이 전부 휴장
+    })
+    assert (stats["done"], stats["failed"], stats["empty"]) == (4, 0, 0) and sweep_exit_code(stats) == 0
+
+
+def test_bars_older_than_one_supply_page_are_not_compared(monkeypatch, tmp_path):
+    """``--daily-days 0 --sd-days 400`` — 일봉은 ~600봉, ka10059 는 100행이라 더 오래된 날은 원래 일봉에만 있다."""
+    stats, _ = _sweep(monkeypatch, tmp_path, {"005930": ([_ago(1), _ago(200)], [_ago(1)])}, daily_days=0, sd_days=400)
+    assert (stats["done"], stats["failed"]) == (1, 0)
+
+
+def test_empty_responses_are_counted_and_fail_a_full_sweep(monkeypatch, tmp_path):
+    from collectors.kiwoom_cli import sweep_exit_code
+
+    stats, _ = _sweep(monkeypatch, tmp_path, {"000010": ([], []), "000020": ([], [])})
+    assert (stats["done"], stats["empty"]) == (2, 2) and sweep_exit_code(stats) == 1
+
+
+def test_mismatched_stocks_still_flush_in_chunks(monkeypatch, tmp_path):
+    """전 종목이 어긋난 날 done 이 0 에 머물면 ``done % 100 == 0`` 이 늘 참이라 종목마다 커밋했다."""
+    import collectors.combined as cb
+
+    monkeypatch.setattr(cb, "_CHUNK_SIZE", 2)
+    writes = []
+    real = cb.upsert_daily_bars
+    monkeypatch.setattr(cb, "upsert_daily_bars", lambda con, recs: writes.append(len(recs)) or real(con, recs))
+    stats, _ = _sweep(monkeypatch, tmp_path, {f"0000{i}0": ([_ago(1)], [_ago(0)]) for i in range(1, 6)})
+    assert stats["failed"] == 5 and writes == [2, 2, 1]

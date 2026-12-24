@@ -30,10 +30,16 @@ case "$sql" in
   *"FROM daily_bars_raw"*)
     [ -n "${FAKE_DB_DOWN:-}" ] && exit 1
     printf '%s\n' "${FAKE_RAW:-}" ;;
+  *"is_paused"*)
+    [ -n "${FAKE_META_DOWN:-}" ] && exit 1 ;;
+  *"SELECT EXISTS (SELECT 1 FROM ticks"*) printf '%s\n' "${FAKE_TICKS:-t}" ;;
+  *"SELECT COUNT(*) FROM daily_bars WHERE date"*) printf '%s\n' "${FAKE_BARS:-0}" ;;
   *) ;;
 esac
 exit 0
 """
+# 모든 조회는 서버 시한을 달고 나가야 한다(락에 걸리면 알림이 안 나간다) — 안 단 호출을 남긴다.
+DOCKER = DOCKER.replace('sql="$*"\n', 'sql="$*"\ncase "$sql" in *statement_timeout=*) ;; *) echo x >> "$FAKE_SQL_LOG.untimed" ;; esac\n')
 DATE = r"""#!/usr/bin/env bash
 for a in "$@"; do
   case "$a" in -d|--date*) exec /usr/bin/date "$@" ;; esac
@@ -97,6 +103,32 @@ def test_failures_meta_down_warns(env):
     """조회 실패를 '없음' 으로 넘기지 않는다."""
     warns = run(env, "실패한 태스크", FAKE_META_DOWN="1")
     assert len(warns) == 1 and "조회 실패" in warns[0]
+
+
+def test_paused_meta_down_warns(env):
+    """메타 DB 조회 실패가 'paused 인 DAG: 없음' 으로 찍히지 않는다."""
+    warns = run(env, "paused 인 DAG", FAKE_META_DOWN="1")
+    assert len(warns) == 1 and "조회 실패" in warns[0]
+
+
+def test_every_query_has_a_server_side_timeout(env):
+    """2026-10-13 락 사고 때 시한 없는 조회가 11:35·18:10 두 실행을 이튿날까지 붙잡아 경보가 0건이었다."""
+    run(env, "실패한 태스크", FAKE_NOW="2026-12-08 18:10:00")
+    assert not Path(env["FAKE_SQL_LOG"] + ".untimed").exists()
+
+
+# --- 틱 0행 거래일 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ticks, bars, now, expected", [
+    ("f", "2634", "2026-10-28 18:10:00", 1),   # 일봉은 있는데 틱이 0행 — 수집이 죽은 거래일(실제 사고)
+    ("t", "2634", "2026-10-28 18:10:00", 0),   # 정상
+    ("f", "0", "2026-10-09 18:10:00", 0),      # 휴장일(한글날) — 둘 다 없다
+    ("f", "0", "2026-10-28 11:35:00", 0),      # 오전 실행은 커버리지를 안 본다
+])
+def test_trading_day_without_ticks_warns(env, ticks, bars, now, expected):
+    warns = run(env, "틱 수집이 죽었다", FAKE_TICKS=ticks, FAKE_BARS=bars, FAKE_NOW=now)
+    assert len(warns) == expected
 
 
 # --- report_import_errors (N-08) --------------------------------------------------------------

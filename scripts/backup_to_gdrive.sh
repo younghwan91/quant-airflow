@@ -61,11 +61,11 @@ cd "$REPO"
 # .env 를 통째로 export(set -a)하지 않는다 — KIWOOM_APP_KEY/DART_API_KEY 같은
 # 시크릿까지 rclone·gzip·docker 같은 무관한 자식 프로세스에 넘어간다.
 # docs/operations.md 는 "수집 subprocess 에만 주입" 이 원칙이다. 필요한
-# TIMESCALE_* 는 스크립트 안에서 변수로만 쓰고, docker exec 에는 -e 로 명시 전달한다.
+# TIMESCALE_* 는 스크립트 안에서 변수로만 쓴다. 비밀번호는 넘기지 않는다 — 컨테이너 안 로컬 소켓은
+# pg_hba 가 `trust` 이고(2026-12-24 확인), -e PGPASSWORD=… 는 덤프 내내 `ps` 에 평문으로 보였다.
 . ./.env
 
 DBUSER="$TIMESCALE_USER"
-DBPASS="$TIMESCALE_PASSWORD"
 DBNAME="$TIMESCALE_DB"
 
 # 덤프를 뜰 컨테이너 = PRIMARY. 2026-09-13 부터 백업은 simnode 에서만 돈다
@@ -126,7 +126,7 @@ heavy_chunk_excludes() {
   local in_list
   in_list="$(printf "'%s'," "${HEAVY_TABLES[@]}")"
   in_list="${in_list%,}"
-  docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
+  docker exec "$CONTAINER" \
     psql -U "$DBUSER" -d "$DBNAME" -t -A -c "
       SELECT format('%I.%I', chunk_schema, chunk_name)
       FROM timescaledb_information.chunks
@@ -155,7 +155,7 @@ dump_core() {
   while IFS= read -r chunk; do
     [ -n "$chunk" ] && excludes+=(--exclude-table="$chunk")
   done <<< "$chunks"
-  docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
+  docker exec "$CONTAINER" \
     pg_dump -U "$DBUSER" -d "$DBNAME" "${excludes[@]}" | gzip > "$out"
 
   # **뜬 것을 그 자리에서 검증한다 — 올리기 전에.** 위 제외 목록이 조용히 비거나
@@ -187,13 +187,16 @@ dump_core() {
 # 최대 6일치 틱·호가가 사라진다 — 키움에서 소급 수집이 안 되는 유일한 데이터다.
 # 2026-10-07 trader 처분으로 리플리카(두 번째 사본)가 없어지면서 넣었다. 분봉은 키움에서
 # 다시 받을 수 있어 뺀다. 행이 0 이면(휴장일) 올리지 않는다.
+#
+# ⚠️ ts 는 KST 벽시계를 담은 `timestamp`(시간대 없음)다 — 경계에 `+09`·timestamptz 를 쓰지 않는다. 세션이 UTC 라
+# 상한이 그날 15:00 으로 읽혀 2026-10-07~12-24 매일 15:00 이후가 빠졌다(12-24 틱 2,154,686행 중 2,049,517행만 백업).
 dump_ticks_today() {
   local t out n total=0
   for t in ticks quotes quote_events; do
     out="$TMPDIR/$t-$DATE.csv.gz"
-    docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
+    docker exec "$CONTAINER" \
       psql -U "$DBUSER" -d "$DBNAME" -v ON_ERROR_STOP=1 -Atc \
-      "COPY (SELECT * FROM $t WHERE ts >= '$DATE 00:00+09' AND ts < '$DATE 00:00+09'::timestamptz + interval '1 day') TO STDOUT WITH CSV HEADER" \
+      "COPY (SELECT * FROM $t WHERE ts >= '$DATE'::date AND ts < '$DATE'::date + 1) TO STDOUT WITH CSV HEADER" \
       | gzip > "$out"
     n=$(( $(zcat "$out" | wc -l) - 1 ))
     [ "$n" -lt 0 ] && n=0
@@ -214,7 +217,7 @@ dump_ticks_today() {
 
 dump_full() {
   local out="$TMPDIR/full-$DATE.sql.gz"
-  docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
+  docker exec "$CONTAINER" \
     pg_dump -U "$DBUSER" -d "$DBNAME" | gzip > "$out"
   rclone copyto "$out" "$REMOTE/ticks_full/full-$DATE.sql.gz"
   verify_upload "$out" "$REMOTE/ticks_full/full-$DATE.sql.gz"
@@ -249,7 +252,7 @@ dump_sharadar_duckdb() {
 GPTQ_DBNAME="${BACKUP_GPTQ_DB:-gptquant}"
 dump_gptquant() {
   local out="$TMPDIR/gptquant-$DATE.sql.gz"
-  docker exec -e PGPASSWORD="$DBPASS" "$CONTAINER" \
+  docker exec "$CONTAINER" \
     pg_dump -U "$DBUSER" -d "$GPTQ_DBNAME" | gzip > "$out"
   rclone copyto "$out" "$REMOTE/gptquant/gptquant-$DATE.sql.gz"
   verify_upload "$out" "$REMOTE/gptquant/gptquant-$DATE.sql.gz"
