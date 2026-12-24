@@ -126,6 +126,37 @@ def test_parse_judgment_rejects_non_yyyymmdd_first_seen_date():
     assert parse_judgment(response) is None
 
 
+def test_parse_judgment_normalizes_iso_first_seen_date():
+    response = ('{"event_type": "기타", "sentiment_direction": 0, '
+                '"related_codes": [], "is_stale_repeat": true, '
+                '"first_seen_date": "2026-12-03", "price_impact_likely": false, '
+                '"rationale": "", "confidence": 45}')
+    assert parse_judgment(response).first_seen_date == "20261203"
+
+
+def test_prior_context_dates_match_the_requested_format(monkeypatch):
+    # Postgres 는 DATE 를 datetime.date 로 준다 — 그대로 찍으면 모델이 first_seen_date 를 ISO 로 답한다.
+    import datetime as dt
+
+    from collectors import news_judge
+
+    monkeypatch.setattr(news_judge, "fetchall", lambda *a: [(dt.date(2026, 12, 3), "a"), ("20261202", "b")])
+    prior = news_judge._prior_context(None, "005930", "20261127")
+    assert [p["date"] for p in prior] == ["20261203", "20261202"]
+
+
+def test_main_fails_when_many_answers_do_not_parse(monkeypatch, tmp_path):
+    from collectors import news_judge
+
+    base = dict.fromkeys(("target", "api_failures", "batch_errors", "in_flight", *news_judge.USAGE_FIELDS), 0)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr("sys.argv", ["x", "--db", str(tmp_path / "t.db")])
+    monkeypatch.setattr(news_judge, "ClaudeBatchAPI", lambda key: None)
+    for judged, bad, rc in ((18, 45, 1), (429, 27, 0), (1, 2, 0)):   # 12-10 실측 · 평소 · 표본 부족
+        monkeypatch.setattr(news_judge, "collect", lambda *a, j=judged, b=bad, **k: {**base, "judged": j, "parse_failures": b})
+        assert news_judge.main() == rc
+
+
 def test_parse_judgment_rejects_invalid_calendar_date_first_seen():
     # 8자리 숫자지만 달력에 없는 날짜(13월) — strptime이 ValueError를 던진다.
     response = ('{"event_type": "기타", "sentiment_direction": 0, '

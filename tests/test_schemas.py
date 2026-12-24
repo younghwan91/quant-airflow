@@ -39,7 +39,8 @@ def test_sweep_stats_covers_judged_keys():
 
 
 def test_news_judge_stats_keys_match_collect():
-    expected = {"target", "judged", "parse_failures", "api_failures", "in_flight", *news_judge.USAGE_FIELDS}
+    expected = {"target", "judged", "parse_failures", "api_failures", "batch_errors", "in_flight",
+                *news_judge.USAGE_FIELDS}
     assert set(NewsJudgeStats.__annotations__) == expected
 
 

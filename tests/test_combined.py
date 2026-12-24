@@ -75,7 +75,8 @@ def test_failed_probe_never_calls_todays_open_session_complete(monkeypatch, char
     """모르면 전부 받되, 장중엔 오늘을 완료된 날로 보지 않는다 — 가드가 열려 미완성 봉이 들어간다."""
     import collectors.daily_bars as db
 
-    monkeypatch.setattr(db.time, "strftime", lambda fmt: {
+    real = db.time.strftime   # datetime.strftime 도 속으로 time.strftime(fmt, tuple) 을 부른다
+    monkeypatch.setattr(db.time, "strftime", lambda fmt, *a: real(fmt, *a) if a else {
         "%Y%m%d": "20260824", "%H%M": hhmm}[fmt])
 
     assert db._market_latest_date(_FakeApi(chart), "20260824") == expected

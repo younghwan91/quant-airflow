@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -79,6 +80,11 @@ PENDING_LOOKBACK_DAYS = LIMITS.news_judge.pending_lookback_days  # 3
 
 #: Message Batches 결과 보관 기간 — 생성 뒤 29일이 지나면 배치는 보여도 결과는 못 받는다(공식 문서).
 RESULT_TTL = timedelta(days=29)
+
+#: 파싱 실패율이 이걸 넘으면 exit 1 — 몇 건은 모델의 잡음이지만 다섯 중 하나는 형식이 어긋난 것이다.
+#: 응답이 ``PARSE_FAIL_MIN`` 건 미만이면 비율이 흔들려 판정하지 않는다.
+MAX_PARSE_FAIL_RATIO = LIMITS.sweep.max_fail_ratio  # 0.2
+PARSE_FAIL_MIN = 10
 
 #: knowledge_date·창 계산의 기준 시계. 2026-12-07 전 Airflow 컨테이너에는 TZ 가 없어 naive `datetime.now()` 는
 #: UTC 다 — 08:45 KST 장전 실행의 UTC 날짜는 **전날**이라 knowledge_date 가 하루 일러지는
@@ -246,7 +252,11 @@ def parse_judgment(llm_response: str) -> Judgment | None:
 
     first_seen = data["first_seen_date"]
     if first_seen is not None:
-        # 정확히 YYYYMMDD 8자리 숫자만 받는다 — strptime만으로는 "%Y"가
+        # YYYY-MM-DD 도 같은 날짜다 — 모델은 이력에 보이는 형식을 따라 쓴다. 이걸 버려서 2026-12 에는 16일간
+        # 재탕 판정만 1,818건이 파싱 실패로 사라졌다(실패의 99%, 회당 3~71%).
+        if isinstance(first_seen, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", first_seen):
+            first_seen = first_seen.replace("-", "")
+        # 그 밖엔 정확히 YYYYMMDD 8자리 숫자만 받는다 — strptime만으로는 "%Y"가
         # 자릿수 가변이라 "2026090" 같은 값도 통과할 수 있다. 여기를
         # 통과 못 하면 Postgres DATE 컬럼(news_judgments.first_seen_date)에
         # 못 들어갈 값이니 판단 전체를 버린다(행 일부만 쓰지 않는다).
@@ -351,15 +361,17 @@ def _prior_context(con: Any, ticker: str, cutoff: str) -> list[PriorJudgment]:
         cutoff: ``YYYYMMDD`` — ``knowledge_date`` 하한(포함).
 
     Returns:
-        최신순 최대 5건의 ``{"date", "rationale"}`` 목록.
+        최신순 최대 5건의 ``{"date", "rationale"}`` 목록. ``date`` 는 지시문이 요구하는 ``YYYYMMDD`` 다 —
+        Postgres DATE 를 그대로 넣으면 ``2026-12-03`` 으로 찍혀 모델이 ``first_seen_date`` 를 그 꼴로 답한다.
     """
     rows = fetchall(con,
         "SELECT knowledge_date, rationale FROM news_judgments "
         "WHERE ticker = ? AND knowledge_date >= ? "
         "ORDER BY knowledge_date DESC LIMIT 5",
         (ticker, cutoff))
-    return [{"date": knowledge_date, "rationale": rationale}
-            for knowledge_date, rationale in rows]
+    return [{"date": d.strftime("%Y%m%d") if hasattr(d, "strftime") else str(d).replace("-", ""),
+             "rationale": rationale}
+            for d, rationale in rows]
 
 
 def build_request(custom_id: str, prompt: str, model_id: str) -> dict:
@@ -688,7 +700,7 @@ def main() -> int:
     """뉴스/공시 LLM 판단 CLI 진입점.
 
     Returns:
-        API 실패 건이나 조회에 실패한 배치가 있으면 1, 아니면 0(못 기다린 배치는 실패가 아니다).
+        API 실패 건이나 조회에 실패한 배치가 있거나 파싱 실패율이 문턱을 넘으면 1, 아니면 0(못 기다린 배치는 실패가 아니다).
 
     Raises:
         SystemExit: ``ANTHROPIC_API_KEY`` 가 없을 때.
@@ -719,6 +731,11 @@ def main() -> int:
     print("usage: " + " ".join(f"{k}={stats[k]}" for k in USAGE_FIELDS), flush=True)
     if stats["in_flight"]:
         print(f"⚠️ 배치 {stats['in_flight']}건을 못 기다렸다 — 다음 실행이 먼저 수거한다", flush=True)
+    answered = stats["judged"] + stats["parse_failures"]
+    if answered >= PARSE_FAIL_MIN and stats["parse_failures"] / answered > MAX_PARSE_FAIL_RATIO:
+        print(f"❌ 파싱 실패 {stats['parse_failures']}/{answered} > {MAX_PARSE_FAIL_RATIO:.0%} — "
+              "응답 형식과 parse_judgment 가 어긋났다", flush=True)
+        return 1
     if stats["api_failures"] > 0 or stats["batch_errors"] > 0:
         return 1
     return 0
